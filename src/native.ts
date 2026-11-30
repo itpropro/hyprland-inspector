@@ -16,6 +16,7 @@ import { companionFile, lockConfig, previewWallpaper as wallpaper, safePaperConf
 
 declare const GUEST_IMAGE_VERSION: string;
 declare const GUEST_BOOT_PACK: string;
+declare const GUEST_KERNEL: string;
 
 const runtime = '/home/user/.inspector';
 const xdg = '/run/user/1000';
@@ -80,7 +81,7 @@ function reportKernelProgress(progress: BootProgress, stage: BootObserver['stage
   if (progress.stage === 'download') {
     const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
     const size = progress.total ? `${mib(progress.loaded)} / ${mib(progress.total)} MiB` : `${mib(progress.loaded)} MiB`;
-    stage('kernel', `Downloading ${progress.what}   ${size}`);
+    stage('kernel', `Loading ${progress.what}   ${size}`);
   }
   if (progress.stage === 'compiled') stage('kernel',
     GUEST_BOOT_PACK ? 'Kernel compiled. Loading compressed guest boot data.' : 'Kernel compiled. Opening guest disks.');
@@ -89,12 +90,20 @@ function reportKernelProgress(progress: BootProgress, stage: BootObserver['stage
 }
 
 async function bootKernel(output: NativeOutput, observer?: BootObserver) {
-  const { createKernel, domCodeToLinux } = await import('unkernel/web');
+  const [{ createKernel, domCodeToLinux }, compressedKernel] = await Promise.all([
+    import('unkernel/web'),
+    staticAsset('./unkernel/' + GUEST_KERNEL),
+  ]);
+  if (!compressedKernel.body) throw new Error('The compressed kernel has no data.');
+  const kernel = new Response(compressedKernel.body.pipeThrough(new DecompressionStream('gzip')), {
+    headers: { 'Content-Type': 'application/wasm' },
+  });
   let activeObserver = observer;
   const decoder = new TextDecoder();
   let partial = '';
   let kernelLines: string[] = [];
   const vm = await createKernel({
+    kernel,
     worker: true,
     distro: guestImage('debian.erofs'),
     disks: [{ kind: 'http', url: guestImage('inspector.ext4') }],
@@ -116,9 +125,12 @@ async function bootKernel(output: NativeOutput, observer?: BootObserver) {
     },
   });
   try {
-    await checked(vm, 'sh', ['-ec', `
+    const readAhead = (await checked(vm, 'sh', ['-ec', `
 install -d -m 0700 -o user -g user ${xdg}
 mkdir -p /run/udev/data /run/udev/tags/seat
+# The guest disk is served in ranges. Avoid reading unused pages of large libraries.
+cat /sys/block/wdb/queue/read_ahead_kb
+echo 0 > /sys/block/wdb/queue/read_ahead_kb
 for event in /sys/class/input/event*; do
   case "$(cat "$event/device/name")" in
     "kwinput keyboard") type=KEYBOARD ;;
@@ -129,13 +141,15 @@ for event in /sys/class/input/event*; do
   printf 'I:1\\nE:ID_INPUT=1\\nE:ID_INPUT_%s=1\\nE:ID_SEAT=seat0\\nG:seat\\nQ:seat\\n' "$type" > "/run/udev/data/$id"
   touch "/run/udev/tags/seat/$id"
 done
-`], { user: 'root' });
+`], { user: 'root' })).trim();
     const exec = (file: string, args: string[], options?: ExecOptions) =>
       vm.exec(file, args, { signal: AbortSignal.timeout(30_000), ...options, encoding: 'utf8', env: { ...settings, ...options?.env } });
     const write = async (path: string, input: Uint8Array | string) => {
       await checked(vm, 'sh', ['-ec', 'umask 077; cat > "$1"', 'write', path], { input });
     };
-    return { vm, domCodeToLinux, exec, write };
+    const restoreReadAhead = () => checked(vm, 'sh', ['-ec', 'echo "$1" > /sys/block/wdb/queue/read_ahead_kb',
+      'readahead', readAhead], { user: 'root' });
+    return { vm, domCodeToLinux, exec, write, restoreReadAhead };
   } catch (error) {
     vm.stop();
     throw error;
@@ -423,23 +437,26 @@ while :; do
     [ -s "$lock" ] || continue
     if { IFS= read -r pid && IFS= read -r socket; } < "$lock" 2>/dev/null &&
        kill -0 "$pid" 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$socket" ]; then
+      instance=\${lock%/*}
+      printf '%s\\n%s\\n' "\${instance##*/}" "$socket"
       exit 0
     fi
   done
-  sleep .15
+  sleep .04
 done
 `], { signal: AbortSignal.any([wait.signal, AbortSignal.timeout(30_000)]) }),
     ]).catch(() => undefined).finally(() => wait.abort());
-    const raw = ready?.exitCode === 0 ? await hyprctl(['-j', 'instances']).catch(() => '') : '';
-    const entries: unknown = raw.startsWith('[') ? JSON.parse(raw) : undefined;
-    const instance = Array.isArray(entries) ? record(entries[0]) : undefined;
-    if (typeof instance?.instance !== 'string' || typeof instance.wl_socket !== 'string') {
+    const [signature, socket] = ready?.exitCode === 0 ? ready.stdout.trim().split('\n') : [];
+    if (!signature || !socket) {
       throw new Error('Hyprland could not start in the browser guest. ' + log.replace(/\x1b\[[\d;]*m/g, '').trim().split('\n').slice(-3).join(' '));
     }
-    env.WAYLAND_DISPLAY = instance.wl_socket;
-    env.HYPRLAND_INSTANCE_SIGNATURE = instance.instance;
+    env.WAYLAND_DISPLAY = socket;
+    env.HYPRLAND_INSTANCE_SIGNATURE = signature;
     observer?.stage('hyprland', 'Wayland is up. Checking the display and loading the wallpaper.');
-    const [errors] = await Promise.all([hyprctl(['configerrors']), confirmOutput(next.output)]);
+    if (!running) await session.restoreReadAhead();
+    const [errors] = await Promise.all([
+      hyprctl(['configerrors']), confirmOutput(next.output), launch('hyprpaper', ['--config', runtime + '/paper.conf']),
+    ]);
     if (errors && !next.source) throw new Error(errors);
     const sourceWatcher = watchBrowserSource({ ...staged, hasSource: Boolean(next.source) }, hardware,
       async dispatcher => await hyprctl(['dispatch', dispatcher]) === 'ok', publish);
@@ -452,7 +469,6 @@ done
       void tail.stderr.cancel().catch(() => {});
       return { stdout: tail.stdout, stop: () => { void tail.close().catch(() => {}); } };
     });
-    await launch('hyprpaper', ['--config', runtime + '/paper.conf']);
     if (statusBarId) {
       try {
         await setStatusBar(statusBarId, statusBarPreview);

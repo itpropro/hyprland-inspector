@@ -15,6 +15,8 @@ const trace = process.env.INSPECTOR_TRACE_BOOT === '1';
 const images = await prepareGuestImages(new URL('guest-images/', root), guest, trace);
 const worker = await guestWorker(await Bun.file(new URL('dist/web.mjs', sdkSource)).text(), Boolean(images.boot), trace);
 await mkdir(new URL('_chunks/', sdk), { recursive: true });
+const kernel = Bun.gzipSync(await Bun.file(new URL('dist/unkernel.wasm', sdkSource)).bytes(), { level: 9 });
+const kernelName = `kernel-${Bun.CryptoHasher.hash('sha256', kernel, 'hex')}.wasm.gz`;
 
 const bars: Partial<Record<StatusBarId, string>> = {};
 for (const id of statusBarIds) {
@@ -36,6 +38,7 @@ const result = await Bun.build({
     GUEST_IMAGE_VERSION: JSON.stringify(images.version),
     GUEST_STATUS_BAR_ASSETS: JSON.stringify(bars),
     GUEST_BOOT_PACK: JSON.stringify(images.boot ?? ''),
+    GUEST_KERNEL: JSON.stringify(kernelName),
   },
 });
 if (!result.success || result.logs.some(({ level }) => level === 'warning')) {
@@ -45,8 +48,9 @@ if (!result.success || result.logs.some(({ level }) => level === 'warning')) {
 await Promise.all([
   ...result.outputs.map((artifact) => Bun.write(new URL(artifact.path, output), artifact)),
   ...['index.html', 'style.css', 'wallpaper.jpg'].map(name => copyFile(new URL('src/' + name, root), new URL(name, output))),
-  ...['_chunks/core.mjs', 'unkernel.wasm', 'virgl.mjs', 'virgl.wasm'].map(name =>
+  ...['_chunks/core.mjs', 'virgl.mjs', 'virgl.wasm'].map(name =>
     copyFile(new URL('dist/' + name, sdkSource), new URL(name, sdk))),
+  Bun.write(new URL(kernelName, sdk), kernel),
   Bun.write(new URL('web.mjs', sdk), worker),
   copyFile(new URL('server/preview-config.lua', root), new URL('preview-config.lua', guest)),
 ]);

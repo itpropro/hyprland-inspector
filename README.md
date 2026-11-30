@@ -44,9 +44,9 @@ Select `hyprland.lua` and its modules together. The **Source** tab shows alias c
 
 ## Static hosting
 
-Run `bun run build` and publish `dist/`. The host must support byte range requests for the guest images, serve WASM as `application/wasm`, and serve the page over HTTPS or localhost. The browser starts with a compressed pack of the disk blocks used at boot and reads other blocks from the guest images as needed. The host serves files and receives no config uploads, commands, or frame traffic.
+Run `bun run build` and publish `dist/`. The host must support byte range requests for the guest images, serve WASM as `application/wasm`, and serve the page over HTTPS or localhost. The browser decompresses the kernel and streams boot disk blocks in first-read order. It reads other blocks from the guest images as needed. The host serves files and receives no config uploads, commands, or frame traffic.
 
-The paths under `dist/guest/<image hash>/` are content-addressed and can be cached as immutable. Serve the `boot-*.gz` file as gzip data without a `Content-Encoding` header. If you rebuild the guest images, the existing profile may no longer match. The browser then reads directly from the new disk images.
+The paths under `dist/guest/<image hash>/` and the `unkernel/kernel-*.wasm.gz` file are content-addressed and can be cached as immutable. Serve the compressed kernel and `boot-*.gz` files as gzip data without a `Content-Encoding` header. If you rebuild the guest images, the existing profile may no longer match. The browser then reads directly from the new disk images.
 
 To refresh the profile, build with `INSPECTOR_TRACE_BOOT=1` and serve that build locally. Open it in Chromium with `playwright-cli`, run `playwright-cli run-code --filename=scripts/profile-guest-boot.js`, and save the result JSON to `scripts/guest-boot-profile.json`. Rebuild with tracing off to produce the new pack.
 

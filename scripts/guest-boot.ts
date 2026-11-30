@@ -22,39 +22,36 @@ async function guestImageVersion(images: URL[]) {
 async function buildGuestBoot(images: URL[], version: string) {
   if (version !== profile.imageVersion) return undefined;
 
-  const ranges = profile.ranges.flatMap((entries, disk) => entries.map(([start, count]) => {
-    if (start === undefined || count === undefined || !Number.isSafeInteger(start) || !Number.isSafeInteger(count)
-      || start < 0 || count < 1) throw new Error('Invalid guest boot range');
+  const ranges = profile.ranges.map(([disk, start, count]) => {
+    if (disk === undefined || !images[disk] || start === undefined || count === undefined
+      || !Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count < 1) {
+      throw new Error('Invalid guest boot range');
+    }
     return { disk, start, count };
-  }));
+  });
   const headerBytes = (1 + rangeWords * ranges.length) * 4;
   const size = ranges.reduce((total, range) => total + range.count * blockSize, headerBytes);
   const bytes = Buffer.alloc(size);
   bytes.writeUInt32LE(ranges.length, 0);
   let offset = headerBytes;
   let row = 4;
-  for (const [disk, image] of images.entries()) {
-    const file = await open(image, 'r');
-    try {
-      let previousEnd = 0;
-      for (const range of ranges.filter(entry => entry.disk === disk)) {
-        const start = range.start * blockSize;
-        const length = range.count * blockSize;
-        if (start < previousEnd) throw new Error('Guest boot ranges overlap');
-        previousEnd = start + length;
-        bytes.writeUInt32LE(disk, row);
-        bytes.writeUInt32LE(range.start, row + 4);
-        bytes.writeUInt32LE(range.count, row + 8);
-        const { bytesRead } = await file.read(bytes, offset, length, start);
-        if (bytesRead !== length) throw new Error('Guest boot range exceeds the disk image');
-        row += rangeWords * 4;
-        offset += length;
-      }
-    } finally {
-      await file.close();
+  const files = [];
+  try {
+    for (const image of images) files.push(await open(image, 'r'));
+    for (const { disk, start, count } of ranges) {
+      const length = count * blockSize;
+      bytes.writeUInt32LE(disk, row);
+      bytes.writeUInt32LE(start, row + 4);
+      bytes.writeUInt32LE(count, row + 8);
+      const { bytesRead } = await files[disk]!.read(bytes, offset, length, start * blockSize);
+      if (bytesRead !== length) throw new Error('Guest boot range exceeds the disk image');
+      row += rangeWords * 4;
+      offset += length;
     }
+  } finally {
+    await Promise.all(files.map(file => file.close()));
   }
-  const data = Bun.gzipSync(bytes, { level: 4 });
+  const data = Bun.gzipSync(bytes, { level: 9 });
   const hash = Bun.CryptoHasher.hash('sha256', data, 'hex');
   return { data, name: `boot-${hash}.gz` };
 }
