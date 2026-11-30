@@ -1,4 +1,4 @@
-import type { BootProgress, ExecOptions, KernelHandle, SpawnOptions, Subprocess } from 'unkernel/web';
+import type { BootProgress, ExecOptions, KernelHandle, PtyEnd, SpawnOptions, Subprocess } from 'unkernel/web';
 import { appearanceLua, record, type Appearance } from './appearance';
 import { wireBindInput, type BindInputObserver } from './bind-keys';
 import { prepareBrowserGreeter } from './browser-greeter';
@@ -68,6 +68,12 @@ async function stopProcess(process?: Subprocess, signal = 'SIGTERM', grace = 250
   const result = await Promise.race([process.ended, delay(grace)]);
   if (!result) await process.close();
   return result;
+}
+
+function compositorExit(result: PtyEnd) {
+  if (result.type === 'exit') return `Hyprland exited with code ${result.code}.`;
+  if (result.type === 'signal') return `Hyprland was stopped by signal ${result.signal}.`;
+  return 'The browser lost its connection to Hyprland.';
 }
 
 export type BootStep = 'kernel' | 'linux' | 'desktop' | 'hyprland' | 'greeter';
@@ -425,12 +431,19 @@ export async function openNative(
           .slice(-6).map(line => line.slice(0, 220)));
       });
     compositor = desktop;
-    void desktop.ended.then(() => {
-      if (!closed && running && compositor === desktop) onDisconnect('Hyprland stopped in the browser guest.');
-    }, () => {});
+    let exit: PtyEnd | undefined;
+    let started = false;
+    const ended = desktop.ended.then(result => {
+      exit = result;
+      if (closed || !started || compositor !== desktop) return;
+      const message = compositorExit(result);
+      console.error(message, { launchMode: next.mode, graphics: vm.gl?.status, output: log.trim() });
+      close();
+      onDisconnect(message);
+    });
     const wait = new AbortController();
     const ready = await Promise.race([
-      desktop.ended.then(() => undefined),
+      ended.then(() => undefined),
       session.exec('sh', ['-ec', `
 while :; do
   for lock in "$XDG_RUNTIME_DIR"/hypr/*/hyprland.lock; do
@@ -448,7 +461,8 @@ done
     ]).catch(() => undefined).finally(() => wait.abort());
     const [signature, socket] = ready?.exitCode === 0 ? ready.stdout.trim().split('\n') : [];
     if (!signature || !socket) {
-      throw new Error('Hyprland could not start in the browser guest. ' + log.replace(/\x1b\[[\d;]*m/g, '').trim().split('\n').slice(-3).join(' '));
+      throw new Error((exit ? compositorExit(exit) : 'Hyprland could not start in the browser guest.')
+        + ' ' + log.replace(/\x1b\[[\d;]*m/g, '').trim().split('\n').slice(-3).join(' '));
     }
     env.WAYLAND_DISPLAY = socket;
     env.HYPRLAND_INSTANCE_SIGNATURE = signature;
@@ -477,6 +491,9 @@ done
         onBarFailure(error);
       }
     }
+    // The caller can restore the previous desktop if this launch fails.
+    if (exit) throw new Error(compositorExit(exit));
+    started = true;
     observer = undefined;
   }
 
