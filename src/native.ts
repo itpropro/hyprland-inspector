@@ -10,6 +10,7 @@ import { stageBrowserSource, watchBrowserSource } from './browser-source';
 import { createPreviewHardware, previewWorkspacesLua, safeLockStyle } from './preview-source';
 import type { PreviewMessage } from './preview-events';
 import { statusBarAsset, statusBars, type StatusBar, type StatusBarId } from './status-bars';
+import type { WaybarPreview } from './waybar-config';
 import { workspaceRulesLua, type WorkspaceRule } from './workspaces';
 import { companionFile, lockConfig, previewWallpaper as wallpaper, safePaperConfig } from './companion-config';
 
@@ -234,6 +235,8 @@ export async function openNative(
   let terminalServer: Subprocess | undefined;
   let statusBarId: StatusBarId | undefined;
   let statusBarProcess: Subprocess | undefined;
+  let statusBarPreview: WaybarPreview | undefined;
+  let statusBarSlot = 0;
   const installedBars = new Set<StatusBarId>();
   let watcher: ReturnType<typeof watchBrowserSource> | undefined;
   const apps = new Set<Subprocess>();
@@ -288,7 +291,7 @@ export async function openNative(
     onGreeter(false);
   }
 
-  async function launchStatusBar(id: StatusBarId) {
+  async function launchStatusBar(id: StatusBarId, slot: number, preview?: WaybarPreview) {
     const entry: StatusBar = statusBars[id];
     const path = statusBarAsset(id);
     if (!path) throw new Error(entry.label + ' is unavailable in this build.');
@@ -298,14 +301,26 @@ export async function openNative(
       if (!response.ok) throw new Error(entry.label + ' could not be downloaded.');
       await checked(vm, 'mkdir', ['-p', '--', directory]);
       await checked(vm, 'tar', ['-xz', '-C', directory], { input: new Uint8Array(await response.arrayBuffer()) });
-      await Promise.all(Object.entries(entry.files).map(([name, contents]) => session.write(directory + '/' + name, contents)));
       installedBars.add(id);
+    }
+    const config = directory + '/config-' + slot;
+    await checked(vm, 'rm', ['-rf', '--', config]);
+    await checked(vm, 'mkdir', ['-p', '--', config]);
+    await Promise.all(Object.entries(preview?.files ?? entry.files)
+      .map(([name, contents]) => session.write(config + '/' + name, contents)));
+    let fontConfig = fonts;
+    if (preview?.fonts?.size) {
+      const fontDir = config + '/fonts';
+      await checked(vm, 'mkdir', ['-p', '--', fontDir]);
+      for (const [name, contents] of preview.fonts) await session.write(fontDir + '/' + name, contents);
+      fontConfig = config + '/fonts.conf';
+      await session.write(fontConfig, `<fontconfig><include>${fonts}</include><dir>${fontDir}</dir></fontconfig>`);
     }
     let log = '';
     const configured = Promise.withResolvers<boolean>();
     const process = await launch(directory + '/bin/' + entry.executable, entry.args, {
-      cwd: directory,
-      env: { ...entry.env, LD_LIBRARY_PATH: directory + '/lib', FONTCONFIG_FILE: fonts },
+      cwd: config,
+      env: { ...entry.env, LD_LIBRARY_PATH: directory + '/lib', FONTCONFIG_FILE: fontConfig },
     }, chunk => {
       log = (log + chunk).slice(-3000);
       if (log.includes(entry.ready)) configured.resolve(true);
@@ -318,11 +333,15 @@ export async function openNative(
     throw new Error(entry.label + ' could not open. ' + log.trim().split('\n').at(-1));
   }
 
-  async function setStatusBar(id: StatusBarId | undefined) {
-    if (statusBarProcess && id === statusBarId) return;
-    const process = id ? await launchStatusBar(id) : undefined;
+  async function setStatusBar(id: StatusBarId | undefined, preview?: WaybarPreview) {
+    if (id !== 'waybar') preview = undefined;
+    if (statusBarProcess && id === statusBarId && preview === statusBarPreview) return;
+    const slot = 1 - statusBarSlot;
+    const process = id ? await launchStatusBar(id, slot, preview) : undefined;
     const previous = statusBarProcess;
     statusBarId = id;
+    statusBarPreview = preview;
+    statusBarSlot = slot;
     statusBarProcess = process;
     await stopProcess(previous);
     if (process && id) {
@@ -436,7 +455,7 @@ done
     await launch('hyprpaper', ['--config', runtime + '/paper.conf']);
     if (statusBarId) {
       try {
-        await setStatusBar(statusBarId);
+        await setStatusBar(statusBarId, statusBarPreview);
       } catch (error) {
         statusBarId = undefined;
         onBarFailure(error);

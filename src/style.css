@@ -699,6 +699,7 @@ input[type="checkbox"] { accent-color: var(--mint); }
 .source-options, .source-examples { display: flex; align-items: end; gap: 8px; }
 .source-options > .field, .source-examples select { flex: 1; min-width: 0; }
 .source-options button, .source-examples button { flex: none; }
+.waybar-files { display: flex; flex-wrap: wrap; gap: 8px; }
 #source-file-bar { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 #source-file { grid-column: 1 / -1; }
 #source-detected-format { justify-self: end; }

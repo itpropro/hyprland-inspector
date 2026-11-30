@@ -2,11 +2,12 @@ import { type Appearance, readAppearance, record } from './appearance';
 import { type ConfigSource, maxConfigBytes, readPreviewSource } from './config';
 import { readWorkspaceRules, type WorkspaceRule } from './workspaces';
 import { readGreeterSource, type GreeterSource } from './greeter-config';
+import { maxWaybarBytes, readWaybarSource, type WaybarSource } from './waybar-config';
 
-export const maxPreviewBytes = maxConfigBytes * 2 + 80 * 1024;
+export const maxPreviewBytes = maxConfigBytes * 2 + maxWaybarBytes * 2 + 80 * 1024;
 const maxFragment = 16000;
 const prefix = '#preview=';
-export interface Snapshot { version: 1; appearance: Appearance; source?: ConfigSource; workspaceRules?: WorkspaceRule[]; greeter?: GreeterSource }
+export interface Snapshot { version: 1; appearance: Appearance; source?: ConfigSource; workspaceRules?: WorkspaceRule[]; greeter?: GreeterSource; waybar?: WaybarSource }
 
 export function readSnapshot(raw: string): Snapshot {
   const data = record(JSON.parse(raw));
@@ -18,7 +19,9 @@ export function readSnapshot(raw: string): Snapshot {
   if (data.workspaceRules !== undefined && !workspaceRules) throw new Error('The preview has invalid workspace rules.');
   const greeter = data.greeter === undefined ? undefined : readGreeterSource(data.greeter);
   if (data.greeter !== undefined && !greeter) throw new Error('The preview has an invalid greeter configuration.');
-  return { version: 1, appearance, source, workspaceRules, greeter };
+  const waybar = data.waybar === undefined ? undefined : readWaybarSource(data.waybar);
+  if (data.waybar !== undefined && !waybar) throw new Error('The preview has invalid Waybar files.');
+  return { version: 1, appearance, source, workspaceRules, greeter, waybar };
 }
 
 export async function makeLink(base: string, snapshot: Snapshot): Promise<string> {

@@ -14,6 +14,7 @@ import { isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRules
 import { companionFile, lockConfig, paperConfig } from './companion-config';
 import { examples } from './examples';
 import { readStatusBar, statusBarIds, statusBars, type StatusBarId } from './status-bars';
+import { compileWaybar, maxWaybarBytes, maxWaybarFontBytes, readWaybarSource, waybarFileKind, type WaybarPreview, type WaybarSource } from './waybar-config';
 
 function element<T extends HTMLElement>(id: string): T {
   const item = document.getElementById(id);
@@ -56,6 +57,9 @@ const sourceText = element<HTMLTextAreaElement>('source');
 const sourceFormat = element<HTMLSelectElement>('format');
 const sourceFile = element<HTMLSelectElement>('source-file');
 const sourceStatus = element('source-status');
+const waybarUpload = element<HTMLInputElement>('waybar-upload');
+const openWaybar = element<HTMLButtonElement>('open-waybar-files');
+const chooseWaybarEntry = element<HTMLButtonElement>('set-waybar-entry');
 const sourcePanel = element('source-panel');
 const sourceDialog = element<HTMLDialogElement>('source-dialog');
 const expandSource = element<HTMLButtonElement>('expand-source');
@@ -109,6 +113,15 @@ let workspaces: Workspace[] = [];
 let activeWorkspace: Workspace | undefined;
 let workspaceRules: WorkspaceRule[] = [];
 const emptySource: ConfigSource = { format: 'lua', text: '' };
+const defaultWaybar: WaybarSource = { entry: 'config.jsonc', files: statusBars.waybar.files };
+const noWaybarFonts = new Map<string, Uint8Array>();
+let waybarSource = structuredClone(defaultWaybar);
+let appliedWaybar: WaybarSource | undefined;
+let waybarFonts = noWaybarFonts;
+let appliedWaybarFonts = noWaybarFonts;
+let waybarPreview: WaybarPreview | undefined;
+
+let waybarStatus = '';
 let draft = structuredClone(emptySource);
 let appliedSource = structuredClone(emptySource);
 let appliedName = sourceName.textContent;
@@ -348,10 +361,11 @@ function isGreeterDirty() {
 function updateDrafts() {
   const sourceDirty = isSourceDirty();
   const greeterDirty = isGreeterDirty();
-  element('dirty-doc').hidden = !sourceDirty && !greeterDirty;
+  const waybarDirty = JSON.stringify(waybarSource) !== JSON.stringify(appliedWaybar ?? defaultWaybar) || waybarFonts !== appliedWaybarFonts;
+  element('dirty-doc').hidden = !sourceDirty && !greeterDirty && !waybarDirty;
   const greeterFile = greeterField();
-  const dirty = greeterFile ? greeterDirty : sourceDirty;
-  element('source-dot').hidden = !sourceDirty && !greeterDirty;
+  const dirty = greeterFile ? greeterDirty : waybarFilename() ? waybarDirty : sourceDirty;
+  element('source-dot').hidden = !sourceDirty && !greeterDirty && !waybarDirty;
   element('source-dirty').hidden = sourceFile.value === '@preview' || !dirty;
   element('greeter-dot').hidden = !greeterDirty;
   greeterHint.hidden = !greeterDirty && !greeterInvalid;
@@ -368,6 +382,10 @@ function updateDrafts() {
 function greeterField() {
   if (sourceFile.value === '@greeter') return 'toml';
   if (sourceFile.value === '@greeter-command') return 'command';
+}
+
+function waybarFilename() {
+  return sourceFile.value.startsWith('@waybar:') ? sourceFile.value.slice(8) : undefined;
 }
 
 function mainFilename() {
@@ -396,7 +414,9 @@ function syncSourceText(force = false) {
   if (!sourceFile.value) return;
   const field = greeterField();
   const selected = selectedSourceFile();
-  const text = field ? greeterSource[field] : sourceFile.value === '@preview' ? previewSettingsText()
+  const waybar = waybarFilename();
+  const text = waybar ? waybarSource.files[waybar] ?? ''
+    : field ? greeterSource[field] : sourceFile.value === '@preview' ? previewSettingsText()
     : selected === draft && !draft.name && !draft.text && !isSourceDirty() && draft.format === 'lua' ? appearanceLua(appearance)
       : selected?.text ?? (sourceFile.value === 'hyprlock.conf' ? lockConfig : paperConfig);
   if (sourceText.value !== text) sourceText.value = text;
@@ -405,14 +425,24 @@ function syncSourceText(force = false) {
 }
 
 function showSourceFiles(selection = '@main') {
-  const main = new Option(mainFilename(), '@main');
-  const generated = new Option('preview-settings.lua (live)', '@preview');
-  sourceFile.replaceChildren(main, generated);
-  for (const file of [...(draft.modules ?? []), ...(draft.companions ?? [])]) sourceFile.add(new Option(file.name));
-  if (!companionFile(draft, 'hyprlock')) sourceFile.add(new Option('hyprlock.conf'));
-  if (!companionFile(draft, 'hyprpaper')) sourceFile.add(new Option('hyprpaper.conf'));
-  sourceFile.add(new Option('tuigreet.toml', '@greeter'));
-  sourceFile.add(new Option('Tuigreet command', '@greeter-command'));
+  sourceFile.replaceChildren();
+  function group(label: string, options: HTMLOptionElement[]) {
+    const folder = document.createElement('optgroup');
+    folder.label = label;
+    folder.append(...options);
+    sourceFile.append(folder);
+  }
+  const other = (draft.companions ?? []).filter(({ name }) => !/^hypr(?:lock|paper)(?:[-.])/i.test(name));
+  group('Hyprland', [new Option(mainFilename(), '@main'), new Option('preview-settings.lua (live)', '@preview'),
+    ...(draft.modules ?? []).map(file => new Option(file.name))]);
+  for (const [label, tool] of [['Hyprlock', 'hyprlock'], ['Hyprpaper', 'hyprpaper']] as const) {
+    const files = (draft.companions ?? []).filter(({ name }) => new RegExp('^' + tool + '[-.]', 'i').test(name));
+    group(label, files.length ? files.map(({ name }) => new Option(name)) : [new Option(tool + '.conf')]);
+  }
+  group('Tuigreet', [new Option('tuigreet.toml', '@greeter'), new Option('Tuigreet command', '@greeter-command')]);
+  group('Waybar', [waybarSource.entry, ...Object.keys(waybarSource.files).filter(name => name !== waybarSource.entry)]
+    .map(name => new Option(name + (name === waybarSource.entry ? ' (main)' : name === waybarSource.style ? ' (stylesheet)' : ''), '@waybar:' + name)));
+  if (other.length) group('Other files', other.map(file => new Option(file.name)));
   sourceFile.value = Array.from(sourceFile.options).some(option => option.value === selection) ? selection : '@main';
   showSelectedSource();
 }
@@ -465,7 +495,7 @@ function rememberSource(name: string) {
   updateDrafts();
 }
 
-async function load(loaded: typeof appearance, name: string, source?: ConfigSource, rules: WorkspaceRule[] = [], greeter?: GreeterSource) {
+async function load(loaded: typeof appearance, name: string, source?: ConfigSource, rules: WorkspaceRule[] = [], greeter?: GreeterSource, waybar?: WaybarSource) {
   const nextBindings = source ? inspectSource(source).hardware : {};
   await reloadNativeSource(source, loaded, nextBindings, rules, true);
   appearanceOverridden = true;
@@ -475,6 +505,10 @@ async function load(loaded: typeof appearance, name: string, source?: ConfigSour
   rememberSource(name);
   bindings = nextBindings;
   loadAppearance(loaded, false);
+  if (waybar) {
+    await applyWaybar(waybar, noWaybarFonts);
+    showSourceFiles();
+  }
   if (greeter) {
     appliedGreeter = greeter;
     saveGreeterSettings();
@@ -540,11 +574,20 @@ async function applySource(rules = workspaceRules) {
 function showSelectedSource() {
   const field = greeterField();
   const key = sourceFile.value;
+  const waybar = waybarFilename();
+  element('waybar-files').hidden = !waybar;
+  const waybarKind = waybar && waybarFileKind(waybar);
+  const isStylesheet = waybarKind === 'style';
+  chooseWaybarEntry.textContent = isStylesheet ? 'Use as main stylesheet' : 'Use as main config';
+  chooseWaybarEntry.hidden = !waybar || (isStylesheet ? waybar === waybarSource.style
+    || (!waybarSource.style && waybar === 'style.css') : waybar === waybarSource.entry);
   element('source-format-bar').hidden = key !== '@main' || Boolean(draft.name);
-  element('source-detected-format').textContent = field === 'toml' ? 'TOML' : field ? 'Command line'
+  element('source-detected-format').textContent = waybar ? (waybarFileKind(waybar) === 'style' ? 'CSS' : 'JSONC')
+    : field === 'toml' ? 'TOML' : field ? 'Command line'
     : key === '@preview' ? 'Generated Lua' : (key === '@main' ? draft.format === 'lua' : key.toLowerCase().endsWith('.lua')) ? 'Lua' : 'Hyprlang';
   const note = element('source-file-note');
-  note.textContent = key === '@preview' ? 'Live appearance, display, workspace rules and active keybinds.'
+  note.textContent = waybar ? (waybarFonts.size ? `${waybarFonts.size} local font files selected.` : 'Open a config with its CSS and any local font files.')
+    : key === '@preview' ? 'Live appearance, display, workspace rules and active keybinds.'
     : /^(?:hyprlock)(?:[-.])/i.test(key) ? 'The preview applies clock size, blur and brightness.'
       : /^(?:hyprpaper)(?:[-.])/i.test(key) ? 'Fit mode and splash apply to the bundled wallpaper.' : '';
   note.hidden = !note.textContent;
@@ -576,6 +619,14 @@ function jumpToSource({ file, line }: PreviewLocation) {
   }
 }
 sourceText.addEventListener('input', () => {
+  const waybar = waybarFilename();
+  if (waybar) {
+    waybarSource.files[waybar] = sourceText.value;
+    waybarStatus = '';
+    updateSourceStatus();
+    updateDrafts();
+    return;
+  }
   const field = greeterField();
   if (field) {
     greeterSource[field] = sourceText.value;
@@ -600,11 +651,29 @@ sourceFormat.addEventListener('change', () => {
   showSourceFiles();
 });
 applySourceButton.addEventListener('click', () => {
-  if (greeterField()) void runGreeterAction(applyGreeter);
+  if (waybarFilename()) {
+    void runNativeAction(async () => {
+      try {
+        await applyWaybar(waybarSource, waybarFonts);
+        say('Waybar applied');
+      } catch (error) {
+        waybarStatus = messageOf(error);
+        updateSourceStatus();
+      }
+    });
+  } else if (greeterField()) void runGreeterAction(applyGreeter);
   else void applySource().catch(error => setHyprlandStatus(messageOf(error)));
 });
 revertSourceButton.addEventListener('click', () => {
   if (greeterField()) { revertGreeter(); return; }
+  const selectedWaybar = waybarFilename();
+  if (selectedWaybar) {
+    waybarSource = structuredClone(appliedWaybar ?? defaultWaybar);
+    waybarFonts = appliedWaybarFonts;
+    waybarStatus = '';
+    showSourceFiles('@waybar:' + (Object.hasOwn(waybarSource.files, selectedWaybar) ? selectedWaybar : waybarSource.entry));
+    return;
+  }
   const selection = sourceFile.value;
   showSource(appliedSource, appliedName);
   showSourceFiles(selection);
@@ -668,7 +737,7 @@ file.addEventListener('change', () => {
     if (first.name.toLowerCase().endsWith('.json')) {
       if (first.size > maxPreviewBytes) throw new Error('That file exceeds the preview size limit.');
       const snapshot = readSnapshot(await first.text());
-      await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter);
+      await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter, snapshot.waybar);
       setView('appearance');
       await showUploadedGreeter();
       say('Preview opened');
@@ -910,8 +979,9 @@ function updateNativeActions() {
   const greeterFile = greeterField();
   sourceText.readOnly = busy || generated;
   applySourceButton.hidden = revertSourceButton.hidden = generated;
-  applySourceButton.textContent = greeterFile ? 'Apply to greeter' : 'Apply to preview';
-  applySourceButton.disabled = busy || Boolean(greeterFile && (!previewAvailable || greeterChecking || greeterInvalid));
+  applySourceButton.textContent = waybarFilename() ? 'Apply to Waybar' : greeterFile ? 'Apply to greeter' : 'Apply to preview';
+  openWaybar.disabled = chooseWaybarEntry.disabled = busy;
+  applySourceButton.disabled = busy || Boolean(waybarFilename() && !readStatusBar('waybar')) || Boolean(greeterFile && (!previewAvailable || greeterChecking || greeterInvalid));
   loadExample.disabled = busy;
   resizePreview.disabled = phoneResolution.disabled = phoneScale.disabled = busy;
   displayButton.disabled = busy && !displayPopover.matches(':popover-open');
@@ -1028,7 +1098,9 @@ function setHyprlandStatus(status: string) {
 }
 
 function updateSourceStatus() {
-  sourceStatus.textContent = greeterField() ? greeterStatus.textContent : sourceFile.value === '@preview' ? '' : hyprlandStatus;
+  const waybar = waybarFilename();
+  sourceStatus.textContent = waybar ? waybarStatus : greeterField() ? greeterStatus.textContent : sourceFile.value === '@preview' ? '' : hyprlandStatus;
+  element('waybar-notices').hidden = !waybar || !element('waybar-notice-list').childElementCount;
 }
 
 function bindKey(keys: string) {
@@ -1226,12 +1298,77 @@ function statusBarFailed(error: unknown) {
   report(error);
 }
 
-async function chooseStatusBar(id: StatusBarId | undefined) {
+async function applyWaybar(source: WaybarSource, fonts: typeof noWaybarFonts) {
+  const compiled = compileWaybar(source, statusBars.waybar.files['style.css']);
+  const next = { files: compiled.files, fonts };
+  if (readStatusBar('waybar')) {
+    if (native) await chooseStatusBar('waybar', next);
+    else preferredBar = 'waybar';
+  }
+  appliedWaybar = structuredClone(source);
+  waybarSource = structuredClone(source);
+  appliedWaybarFonts = waybarFonts = fonts;
+  waybarPreview = next;
+  const count = compiled.notices.length;
+  element('waybar-notice-count').textContent = count + (count === 1 ? ' preview adjustment' : ' preview adjustments');
+  element('waybar-notice-list').replaceChildren(...compiled.notices.map(text => {
+    const row = document.createElement('li');
+    row.textContent = text;
+    return row;
+  }));
+  waybarStatus = '';
+  updateSourceStatus();
+}
+
+openWaybar.addEventListener('click', () => waybarUpload.click());
+chooseWaybarEntry.addEventListener('click', () => {
+  const file = waybarFilename();
+  if (!file) return;
+  if (waybarFileKind(file) === 'style') waybarSource.style = file;
+  else waybarSource.entry = file;
+  waybarStatus = '';
+  showSourceFiles('@waybar:' + file);
+});
+waybarUpload.addEventListener('change', () => {
+  const uploads = [...(waybarUpload.files ?? [])];
+  waybarUpload.value = '';
+  if (!uploads.length) return;
+  void (async () => {
+    if (uploads.length > 24 || new Set(uploads.map(file => file.name)).size !== uploads.length
+      || uploads.some(file => !waybarFileKind(file.name))) {
+      throw new Error('Choose distinct Waybar config, CSS, or TTF and OTF font files.');
+    }
+    const configs = uploads.filter(file => waybarFileKind(file.name) === 'config');
+    const fonts = uploads.filter(file => waybarFileKind(file.name) === 'font');
+    const text = uploads.filter(file => waybarFileKind(file.name) !== 'font');
+    if (text.reduce((total, file) => total + file.size, 0) > maxWaybarBytes) throw new Error('Waybar config and CSS files can total up to 192 KiB.');
+    const nextFonts = fonts.length ? new Map(waybarFonts) : waybarFonts;
+    const fontBytes = [...nextFonts].reduce((total, [name, bytes]) => total + (fonts.some(file => file.name === name) ? 0 : bytes.byteLength), 0);
+    if (fontBytes + fonts.reduce((total, file) => total + file.size, 0) > maxWaybarFontBytes) {
+      throw new Error('Waybar fonts can total up to 12 MiB.');
+    }
+    for (const file of fonts) nextFonts.set(file.name, new Uint8Array(await file.arrayBuffer()));
+    const files = Object.fromEntries(await Promise.all(text.map(async file => [file.name, await file.text()] as const)));
+    const entry = configs.find(file => file.name === 'config.jsonc')?.name ?? configs.find(file => file.name === 'config')?.name
+      ?? configs[0]?.name ?? waybarSource.entry;
+    const next = readWaybarSource(configs.length ? { entry, files } : { ...waybarSource, files: { ...waybarSource.files, ...files } });
+    if (!next) throw new Error('Waybar config and CSS files can total up to 192 KiB across 24 files.');
+    waybarSource = next;
+    waybarFonts = nextFonts;
+    waybarStatus = '';
+    showSourceFiles('@waybar:' + (configs.length ? entry : text[0]?.name ?? entry));
+  })().catch(error => {
+    waybarStatus = messageOf(error);
+    updateSourceStatus();
+  });
+});
+
+async function chooseStatusBar(id: StatusBarId | undefined, preview = waybarPreview) {
   if (!native) return;
   barLoading.textContent = id ? 'Opening ' + statusBars[id].label + '…' : 'Hiding status bar…';
   barLoading.hidden = false;
   try {
-    await native.setStatusBar(id);
+    await native.setStatusBar(id, preview);
     rememberStatusBar(id);
   } finally {
     barLoading.hidden = true;
@@ -1589,7 +1726,8 @@ function snapshot(): Snapshot {
       ? appliedSource : { format: 'lua', text: appearanceLua(appearance) };
   }
   const greeter = includeSource.checked && (appliedGreeter.toml || appliedGreeter.command) ? appliedGreeter : undefined;
-  return { version: 1, appearance: { ...appearance }, source, workspaceRules: workspaceRules.length ? workspaceRules : undefined, greeter };
+  const waybar = includeSource.checked && preferredBar === 'waybar' ? appliedWaybar : undefined;
+  return { version: 1, appearance: { ...appearance }, source, workspaceRules: workspaceRules.length ? workspaceRules : undefined, greeter, waybar };
 }
 
 async function updateShare() {
@@ -1605,6 +1743,9 @@ async function updateShare() {
       : privateLink ? 'This link uses your private inspector address. Download the preview to share it with someone else.'
       : includeSource.checked ? 'The link includes your config text. Review the source before sharing.'
       : '';
+    if (includeSource.checked && preferredBar === 'waybar' && appliedWaybarFonts.size) {
+      shareNote.textContent += ' Waybar fonts stay in this session.';
+    }
   } catch (error) {
     if (revision === shareRevision) shareNote.textContent = error instanceof Error ? error.message : 'Could not create a preview link.';
   }
@@ -1657,7 +1798,7 @@ async function loadHash() {
   try {
     const shared = await fromHash(location.hash);
     if (shared) {
-      await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter);
+      await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter, shared.waybar);
       setView('appearance');
       say('Shared preview loaded.');
     }

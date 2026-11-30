@@ -260,11 +260,20 @@
             <button id="copy-workspace-rules" type="button" class="btn compact">Copy Lua rules</button>
           </details>
           <div class="source-options">
-            <div class="field" id="source-file-bar"><label for="source-file">File</label><span id="source-detected-format" class="note"></span><select id="source-file" aria-describedby="source-detected-format"></select></div>
+            <div class="field" id="source-file-bar"><label for="source-file">Config file</label><span id="source-detected-format" class="note"></span><select id="source-file" aria-describedby="source-detected-format"></select></div>
             <button id="expand-source" type="button" class="btn" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#icon-fullscreen"/></svg>Expand editor</button>
           </div>
           <div id="source-format-bar" class="field" hidden><label for="format">Config format</label><select id="format"><option value="lua">Lua</option><option value="conf">Hyprlang</option></select></div>
           <p id="source-file-note" class="note" hidden></p>
+          <div id="waybar-files" class="waybar-files" hidden>
+            <button id="open-waybar-files" type="button" class="btn">Open Waybar files</button>
+            <button id="set-waybar-entry" type="button" class="btn ghost" hidden>Use as main config</button>
+            <input id="waybar-upload" type="file" multiple hidden>
+          </div>
+          <details id="waybar-notices" class="native-source-summary" hidden>
+            <summary id="waybar-notice-count"></summary>
+            <ul id="waybar-notice-list"></ul>
+          </details>
           <div id="source-aliases" class="source-aliases"></div>
           <label class="sr-only" for="source">Config source</label>
           <div id="source-editor" class="editor">
