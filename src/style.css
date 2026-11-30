@@ -374,6 +374,22 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .native-viewport { overflow: hidden; background: #07090c; z-index: 0; }
 .native-desktop { position: absolute; left: 50%; top: 50%; translate: -50% -50%; touch-action: none; }
 .native-desktop canvas { display: block; }
+.native-viewport:focus, .native-desktop canvas:focus { outline: none; }
+.preview-focus {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  display: none;
+  padding: 5px 8px;
+  border: 1px solid var(--mint);
+  border-radius: var(--r-control);
+  background: var(--panel);
+  color: var(--mint);
+  font-size: .72rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.stage:has(.native-viewport:focus-visible, .native-desktop canvas:focus-visible) .preview-focus { display: block; }
 .native-viewport[data-actual-size] { display: flex; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; }
 .native-viewport[data-actual-size] .native-desktop { position: relative; inset: auto; translate: none; flex: none; margin: auto; touch-action: pan-x pan-y; }
 #native-dim { position: absolute; inset: 0; background: #000; pointer-events: none; }
