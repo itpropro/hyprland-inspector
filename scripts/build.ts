@@ -1,0 +1,44 @@
+import { copyFile, mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { guestWorker, prepareGuestImages } from './guest-boot';
+
+const root = new URL('../', import.meta.url);
+const output = process.env.INSPECTOR_BUILD_DIR
+  ? pathToFileURL(resolve(process.env.INSPECTOR_BUILD_DIR) + '/')
+  : new URL('dist/', root);
+const guest = new URL('guest/', output);
+const sdk = new URL('unkernel/', output);
+const sdkSource = new URL('../node_modules/unkernel/', import.meta.url);
+const trace = process.env.INSPECTOR_TRACE_BOOT === '1';
+const images = await prepareGuestImages(new URL('guest-images/', root), guest, trace);
+const worker = await guestWorker(await Bun.file(new URL('dist/web.mjs', sdkSource)).text(), Boolean(images.boot), trace);
+await mkdir(new URL('_chunks/', sdk), { recursive: true });
+
+const result = await Bun.build({
+  entrypoints: [fileURLToPath(new URL('src/main.ts', root))],
+  minify: true,
+  target: 'browser',
+  external: ['unkernel/web'],
+  define: {
+    GUEST_IMAGE_VERSION: JSON.stringify(images.version),
+    GUEST_BOOT_PACK: JSON.stringify(images.boot ?? ''),
+  },
+});
+if (!result.success || result.logs.some(({ level }) => level === 'warning')) {
+  throw new AggregateError(result.logs, 'Browser build failed');
+}
+
+await Promise.all([
+  ...result.outputs.map((artifact) => Bun.write(new URL(artifact.path, output), artifact)),
+  ...['index.html', 'style.css', 'wallpaper.jpg'].map(name => copyFile(new URL('src/' + name, root), new URL(name, output))),
+  ...['_chunks/core.mjs', 'unkernel.wasm', 'virgl.mjs', 'virgl.wasm'].map(name =>
+    copyFile(new URL('dist/' + name, sdkSource), new URL(name, sdk))),
+  Bun.write(new URL('web.mjs', sdk), worker),
+  copyFile(new URL('server/preview-config.lua', root), new URL('preview-config.lua', guest)),
+]);
+
+const noticeFiles = [new URL('LICENSE', sdkSource), new URL('LICENSE-MIT', sdkSource),
+  new URL('THIRD-PARTY.md', sdkSource), new URL('./LICENSE', import.meta.resolve('luaparse/package.json'))];
+const notices = await Promise.all(noticeFiles.map(file => Bun.file(file).text()));
+await Bun.write(new URL('THIRD-PARTY-NOTICES.txt', output), notices.join('\n\n'));

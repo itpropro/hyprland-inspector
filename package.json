@@ -1,0 +1,24 @@
+{
+  "name": "hyprland-inspector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "build:relay": "bash scripts/build-wland-relay.sh",
+    "start": "bun run build && bun run serve",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
+    "build:guest": "bash scripts/build-guest.sh",
+    "serve": "bun run scripts/serve-static.ts"
+  },
+  "dependencies": {
+    "luaparse": "^0.3.1",
+    "unkernel": "0.2.0-261128-df6d726",
+    "wland": "^0.1.0-261125-0023837"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/luaparse": "^0.2.13",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Inspect Hyprland settings in a shareable desktop preview.">
+  <title>Hyprland Inspector</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">{"imports":{"unkernel/web":"./unkernel/web.mjs"}}</script>
+</head>
+<body>
+  <svg width="0" height="0" class="icon-symbols" aria-hidden="true">
+    <symbol id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="icon-vol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="icon-volx" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/></symbol>
+    <symbol id="icon-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></symbol>
+    <symbol id="icon-micx" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 9v1a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.7M5 10a7 7 0 0 0 11.9 5M19 10a7 7 0 0 1-.4 2.3M12 17v5M3 3l18 18"/></symbol>
+    <symbol id="icon-term" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5M12 19h8"/></symbol>
+    <symbol id="icon-disp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="icon-fullscreen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="icon-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+  </svg>
+  <header class="appbar">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <h1><span class="desktop-label">Hyprland Inspector</span><span class="phone-label">Inspector</span></h1>
+    <span class="doc">
+      <span id="dirty-doc" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span>
+      <span id="source-name" class="mono">Example settings</span><span id="source-modules" hidden></span>
+    </span>
+    <span class="spacer"></span>
+    <button id="import" type="button" class="btn"><svg aria-hidden="true"><use href="#icon-up"/></svg><span class="desktop-label">Open config</span><span class="phone-label">Open</span></button>
+    <button id="share" type="button" class="btn primary"><svg aria-hidden="true"><use href="#icon-share"/></svg>Share</button>
+    <input id="file" type="file" accept=".conf,.lua,.json,.toml" multiple hidden>
+  </header>
+
+  <main class="workspace">
+    <section id="preview-column" class="stage-col" aria-label="Desktop preview">
+      <div class="stage-bar">
+        <div class="seg" data-segment role="group" aria-label="Preview scene">
+          <button type="button" data-scene="desktop" aria-pressed="true">Desktop</button>
+          <button type="button" data-scene="lock" aria-pressed="false"><span class="desktop-label">Lock screen</span><span class="phone-label">Lock</span></button>
+          <button type="button" data-scene="greeter" aria-pressed="false" hidden>Greeter</button>
+        </div>
+        <span class="spacer"></span>
+        <button id="workspace-button" class="btn" type="button" popovertarget="workspace-popover" aria-haspopup="dialog" aria-controls="workspace-popover" aria-expanded="false" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M11 4v16M11 12h10"/></svg>
+          <span id="workspace-current">Workspaces</span>
+        </button>
+        <section id="workspace-popover" class="pop workspace-popover" popover role="dialog" aria-labelledby="workspace-title">
+          <h2 id="workspace-title">Workspaces</h2>
+          <div id="workspace-list" class="workspace-list" role="group" aria-label="Switch workspace"></div>
+          <label class="field">Active workspace layout<select id="workspace-layout"></select></label>
+          <div class="workspace-actions">
+            <button id="new-workspace" type="button" class="btn">New workspace</button>
+            <button id="show-workspace-rules" type="button" class="btn ghost" hidden>View Lua rules</button>
+          </div>
+          <dl id="workspace-shortcuts" class="shortcuts" hidden>
+            <div id="switch-workspace-shortcut" hidden><dt>Switch or open workspace</dt><dd><kbd></kbd></dd></div>
+            <div id="move-workspace-shortcut" hidden><dt>Move focused window</dt><dd><kbd></kbd></dd></div>
+          </dl>
+        </section>
+        <button id="display-button" type="button" class="btn" aria-haspopup="dialog" popovertarget="display-popover" aria-controls="display-popover" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#icon-disp"/></svg><span id="display-label">Display</span></button>
+        <button id="stop-session" type="button" class="btn ghost" hidden>Stop session</button>
+
+        <div id="display-popover" class="pop" popover role="dialog" aria-labelledby="display-title">
+          <form id="native-output" class="display-form">
+            <h2 id="display-title">Display</h2>
+            <div class="presets" aria-label="Resolution presets">
+              <button type="button" class="preset" data-width="1280" data-height="800" aria-pressed="false">1280 × 800<small>Laptop</small></button>
+              <button type="button" class="preset" data-width="1920" data-height="1080" aria-pressed="false">1920 × 1080<small>Full HD</small></button>
+              <button type="button" class="preset" data-width="2560" data-height="1440" aria-pressed="false">2560 × 1440<small>QHD</small></button>
+              <button type="button" class="preset" data-width="3840" data-height="2160" aria-pressed="false">3840 × 2160<small>4K</small></button>
+              <button type="button" class="preset" id="fit-output" aria-pressed="false">Fit preview area</button>
+            </div>
+            <div id="monitor-presets" class="monitor-presets"></div>
+            <div class="row2">
+              <label class="field">Width<input id="output-width" class="mono" type="number" required></label>
+              <label class="field">Height<input id="output-height" class="mono" type="number" required></label>
+            </div>
+            <div class="row2">
+              <label class="field">Scale<select id="output-scale"></select></label>
+              <label class="field">Start with<select id="launch-mode"></select></label>
+            </div>
+            <div class="actions"><button id="cancel-display" class="btn ghost" type="button">Cancel</button><button id="resize-preview" class="btn primary" type="submit">Apply</button></div>
+          </form>
+        </div>
+      </div>
+
+      <div id="stage" class="stage">
+        <div id="native-viewport" class="native-viewport" hidden>
+          <div id="native-desktop" class="native-desktop" aria-label="Hyprland desktop"></div>
+        </div>
+        <div id="native-dim" aria-hidden="true" hidden></div>
+        <output id="native-osd" hidden></output>
+        <p id="lock-loading" class="lock-loading" role="status" hidden><span aria-hidden="true"></span>Opening lock screen…</p>
+        <section id="boot-console" class="boot-console" aria-labelledby="boot-title">
+          <header class="boot-console-header">
+            <span class="boot-console-icon" aria-hidden="true">&gt;_</span>
+            <h2 id="boot-title">Debian boot console</h2>
+            <span class="boot-console-device">hvc0</span>
+          </header>
+          <ol class="boot-steps" aria-label="Startup steps">
+            <li data-boot-step="kernel" data-state="active" aria-current="step"><span class="boot-mark" aria-hidden="true"></span>Load Linux kernel</li>
+            <li data-boot-step="linux"><span class="boot-mark" aria-hidden="true"></span>Initialize Debian</li>
+            <li data-boot-step="desktop"><span class="boot-mark" aria-hidden="true"></span>Prepare virtual desktop</li>
+            <li data-boot-step="hyprland"><span class="boot-mark" aria-hidden="true"></span>Start Hyprland</li>
+            <li id="boot-greeter" data-boot-step="greeter" hidden><span class="boot-mark" aria-hidden="true"></span>Start greeter</li>
+          </ol>
+          <div class="boot-console-output">
+            <p id="boot-detail" role="status">Loading the WebAssembly runtime.</p>
+            <pre id="boot-log" class="boot-log" aria-label="Boot output"></pre>
+          </div>
+        </section>
+        <div id="session-state" class="session-state" hidden>
+          <h2 id="session-title" role="status"></h2>
+          <p id="session-detail"></p>
+          <button id="start-session" class="btn primary" type="button" hidden>Start session</button>
+        </div>
+        <div id="toast" class="toast" hidden><span id="toast-message" role="status"></span><button id="dismiss-toast" class="icon-btn ghost" type="button" aria-label="Dismiss message">×</button></div>
+        <div class="bind-stage-actions" id="bind-stage-actions" hidden>
+          <button id="bind-overlay-toggle" class="btn" type="button" aria-pressed="false" aria-controls="bind-overlay">Events</button>
+          <button id="key-palette-toggle" class="btn" type="button" aria-pressed="false" aria-controls="key-palette">Keys</button>
+        </div>
+        <p id="keyboard-capture-status" class="capture-status" role="status" hidden></p>
+        <div class="bind-stage-panels" id="stage-panels">
+          <section class="bind-stage-panel" id="bind-overlay" aria-labelledby="bind-overlay-title" hidden>
+            <div class="bind-events-header">
+              <h2 id="bind-overlay-title">Recent bind events</h2>
+              <button id="bind-events-clear" class="btn ghost compact" type="button" disabled>Clear</button>
+              <button id="bind-events-pause" class="btn ghost compact" type="button" data-paused>Start</button>
+            </div>
+            <div class="bind-events-scroll">
+              <p id="bind-events-empty" class="note">Start recording to see which binds fire.</p>
+              <ol id="bind-events" class="bind-events" role="log" aria-label="Recent bind events" aria-relevant="additions"></ol>
+            </div>
+          </section>
+          <section class="bind-stage-panel" id="key-palette" aria-label="Key palette" hidden>
+            <p class="note">Select modifiers, then press a key.</p>
+            <div class="palette-modifiers" role="group" aria-label="Latch modifiers">
+              <button type="button" class="btn" data-modifier="SUPER" aria-pressed="false">Super</button>
+              <button type="button" class="btn" data-modifier="SHIFT" aria-pressed="false">Shift</button>
+              <button type="button" class="btn" data-modifier="CTRL" aria-pressed="false">Ctrl</button>
+              <button type="button" class="btn" data-modifier="ALT" aria-pressed="false">Alt</button>
+            </div>
+            <div class="palette-keys" role="group" aria-label="Media and brightness keys">
+              <button type="button" class="btn" data-preview-key="XF86MonBrightnessDown" aria-label="Brightness down">Bright −</button>
+              <button type="button" class="btn" data-preview-key="XF86MonBrightnessUp" aria-label="Brightness up">Bright +</button>
+              <button type="button" class="btn" data-preview-key="XF86AudioLowerVolume" aria-label="Volume down">Vol −</button>
+              <button type="button" class="btn" data-preview-key="XF86AudioRaiseVolume" aria-label="Volume up">Vol +</button>
+              <button type="button" class="btn" data-preview-key="XF86AudioMute">Mute</button>
+              <button type="button" class="btn" data-preview-key="XF86AudioPrev" aria-label="Previous track">Prev</button>
+              <button type="button" class="btn" data-preview-key="XF86AudioPlay" aria-label="Play or pause">Play</button>
+              <button type="button" class="btn" data-preview-key="XF86AudioNext" aria-label="Next track">Next</button>
+              <button type="button" class="btn" data-preview-key="Print">Print</button>
+            </div>
+            <a id="show-all-binds" class="text-link" href="#binds-panel">Show all binds</a>
+            <p id="palette-status" class="note" role="status"></p>
+          </section>
+        </div>
+        <div class="stage-actions">
+          <button id="stage-zoom" class="btn" type="button" hidden>Fit</button>
+          <button id="stage-fullscreen" class="icon-btn" type="button" aria-label="Fullscreen preview" title="Fullscreen preview"><svg aria-hidden="true"><use href="#icon-fullscreen"/></svg></button>
+        </div>
+      </div>
+      <div id="phone-palette"></div>
+
+      <div id="dock" class="dock" role="group" aria-label="Session controls">
+        <div id="dock-status"><span id="session-status" class="status">Starting Hyprland…</span></div>
+        <div id="dock-hardware">
+          <div id="hardware" class="hardware" role="group" aria-label="Simulated hardware" hidden>
+            <span class="vsep" aria-hidden="true"></span>
+            <div class="hw-row">
+              <label class="hw">
+                <svg aria-hidden="true"><use href="#icon-sun"/></svg>
+                <input id="preview-brightness" aria-label="Brightness" type="range" min="0" max="100" step="any">
+                <output id="brightness-value" class="val" for="preview-brightness" aria-hidden="true">100%</output>
+              </label>
+            </div>
+            <div class="hw-row">
+              <label class="hw">
+                <svg aria-hidden="true"><use href="#icon-vol"/></svg>
+                <input id="preview-volume" aria-label="Volume" type="range" min="0" max="100" step="any">
+                <output id="volume-value" class="val" for="preview-volume" aria-hidden="true">50%</output>
+              </label>
+              <button id="speaker-mute" class="icon-btn" type="button" aria-pressed="false" aria-label="Mute speaker" title="Mute speaker"><svg aria-hidden="true"><use href="#icon-volx"/></svg></button>
+            </div>
+            <div class="hw-row mic-row">
+              <svg class="mic-label-icon" aria-hidden="true"><use href="#icon-mic"/></svg>
+              <span class="mic-label">Microphone</span>
+              <button id="mic-mute" class="icon-btn" type="button" aria-pressed="false" aria-label="Mute microphone" title="Mute microphone"><svg aria-hidden="true"><use href="#icon-micx"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <div id="dock-terminal"><button id="new-window" class="btn" type="button"><svg aria-hidden="true"><use href="#icon-term"/></svg><span id="terminal-label">New terminal</span><kbd id="terminal-shortcut" aria-hidden="true" hidden>Super Q</kbd></button></div>
+      </div>
+    </section>
+
+    <aside id="inspector" class="inspector" aria-label="Configuration">
+      <div id="inspector-tabs" class="tabs" role="tablist" aria-label="Inspector">
+        <button id="session-tab" type="button" role="tab" aria-selected="false" aria-controls="session-panel" tabindex="-1">Session</button>
+        <button id="appearance-tab" type="button" role="tab" aria-selected="true" aria-controls="appearance-panel">Appearance</button>
+        <button id="source-tab" type="button" role="tab" aria-selected="false" aria-controls="source-panel" tabindex="-1">Source<span id="source-dot" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span></button>
+        <button id="binds-tab" type="button" role="tab" aria-selected="false" aria-controls="binds-panel" tabindex="-1">Binds</button>
+        <button id="greeter-tab" type="button" role="tab" aria-selected="false" aria-controls="greeter-panel" tabindex="-1" disabled>Greeter<span id="greeter-dot" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span></button>
+      </div>
+
+      <section id="session-panel" class="tab-panel" role="tabpanel" aria-labelledby="session-tab" hidden>
+        <div class="pane">
+          <div class="group heading-row phone-session-control">
+            <div id="phone-status"></div>
+            <button id="phone-stop" class="btn ghost" type="button" hidden>Stop</button>
+          </div>
+          <div id="phone-display" class="group phone-session-control" hidden>
+            <h2>Display</h2>
+            <div class="phone-display-fields">
+              <select id="phone-resolution" aria-label="Resolution"></select>
+              <select id="phone-scale" aria-label="Scale"></select>
+            </div>
+          </div>
+          <div class="group">
+            <label class="control">
+              <span>Start with greeter</span>
+              <input id="greeter-at-boot" type="checkbox" aria-describedby="greeter-at-boot-note">
+            </label>
+            <p id="greeter-at-boot-note" class="note">Show Tuigreet before the desktop on each start. Sign-in is simulated in the browser.</p>
+          </div>
+          <div id="window-shortcuts" class="group" hidden>
+            <h2>Window shortcuts</h2>
+            <dl class="shortcuts">
+              <div id="close-window-shortcut" hidden><dt>Close focused window</dt><dd><kbd>Super C</kbd></dd></div>
+              <div id="focus-window-shortcut" hidden><dt>Focus adjacent window</dt><dd><kbd>Super ↑↓←→</kbd></dd></div>
+              <div id="float-window-shortcut" hidden><dt>Toggle floating</dt><dd><kbd>Super V</kbd></dd></div>
+            </dl>
+          </div>
+          <div id="phone-hardware"></div>
+        </div>
+        <div id="phone-terminal" class="footer"></div>
+      </section>
+
+      <section id="appearance-panel" class="tab-panel" role="tabpanel" aria-labelledby="appearance-tab">
+        <div id="controls" class="pane"></div>
+        <div class="footer"><span class="hint">Changes apply live</span><span class="spacer"></span><button id="reset" type="button" class="btn">Reset</button></div>
+      </section>
+
+      <section id="source-panel" class="tab-panel" role="tabpanel" aria-labelledby="source-tab" hidden>
+        <div class="pane">
+          <div id="native-source-summary" class="native-source-summary"></div>
+          <details id="workspace-rules" class="native-source-summary workspace-rules" hidden>
+            <summary>Workspace layout rules</summary>
+            <pre id="workspace-lua" class="mono" aria-label="Workspace layout rules in Lua"></pre>
+            <button id="copy-workspace-rules" type="button" class="btn compact">Copy Lua rules</button>
+          </details>
+          <div class="source-options">
+            <div class="field" id="source-file-bar"><label for="source-file">File</label><span id="source-detected-format" class="note"></span><select id="source-file" aria-describedby="source-detected-format"></select></div>
+            <button id="expand-source" type="button" class="btn" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#icon-fullscreen"/></svg>Expand editor</button>
+          </div>
+          <div id="source-format-bar" class="field" hidden><label for="format">Config format</label><select id="format"><option value="lua">Lua</option><option value="conf">Hyprlang</option></select></div>
+          <p id="source-file-note" class="note" hidden></p>
+          <div id="source-aliases" class="source-aliases"></div>
+          <label class="sr-only" for="source">Config source</label>
+          <div id="source-editor" class="editor">
+            <pre class="ln" aria-hidden="true"></pre>
+            <div class="editor-code"><pre class="editor-highlight" aria-hidden="true"></pre><textarea id="source" spellcheck="false" wrap="off" placeholder="Paste a hyprland.conf or hyprland.lua file"></textarea></div>
+          </div>
+          <pre id="source-status" class="diag" role="status"></pre>
+          <div class="source-examples"><label class="sr-only" for="source-example">Example config</label><select id="source-example"></select><button id="load-example" type="button" class="btn">Load example</button></div>
+        </div>
+        <div class="footer"><span id="source-dirty" class="hint" hidden>Unapplied edits</span><span class="spacer"></span><button id="revert-source" type="button" class="btn ghost">Revert</button><button id="apply-source" type="button" class="btn primary">Apply to preview</button></div>
+      </section>
+
+      <section id="binds-panel" class="tab-panel" role="tabpanel" aria-labelledby="binds-tab" hidden>
+        <div class="pane binds-pane">
+          <label class="field">Search binds<input id="binds-search" type="search" placeholder="Key, dispatcher or flag"></label>
+          <div class="seg binds-filters" data-segment role="group" aria-label="Filter binds">
+            <button type="button" data-bind-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-bind-filter="conflicts" aria-pressed="false">Conflicts</button>
+            <button type="button" data-bind-filter="skipped" aria-pressed="false">Skipped in preview</button>
+          </div>
+          <p id="binds-count" class="note" role="status"></p>
+          <p id="binds-trigger-status" class="note" role="status"></p>
+          <div id="binds-list" class="binds-list"></div>
+        </div>
+      </section>
+
+      <section id="greeter-panel" class="tab-panel" role="tabpanel" aria-labelledby="greeter-tab" hidden>
+        <div class="pane">
+          <div class="group">
+            <h2><label for="greeter-command">Command line</label></h2>
+            <input id="greeter-command" class="mono" type="text" spellcheck="false" aria-describedby="greeter-command-note" placeholder="tuigreet --time --remember --cmd start-hyprland">
+            <p id="greeter-command-note" class="note">Use your Tuigreet options from <code>services.greetd</code>. The preview runs Tuigreet with simulated sign-in. Flags that write files are ignored.</p>
+          </div>
+          <div class="group">
+            <div class="heading-row">
+              <h2><label for="greeter-source">config.toml</label></h2>
+              <button id="open-greeter-toml" type="button" class="btn ghost compact"><svg aria-hidden="true"><use href="#icon-up"/></svg>Open</button>
+              <input id="greeter-toml-file" type="file" accept=".toml" hidden>
+            </div>
+            <div id="greeter-editor" class="editor highlighted">
+              <pre class="ln" aria-hidden="true"></pre>
+              <div class="editor-code">
+                <pre class="editor-highlight" aria-hidden="true"></pre>
+                <textarea id="greeter-source" spellcheck="false" wrap="off" aria-describedby="greeter-status" placeholder="Paste a tuigreet config.toml"></textarea>
+              </div>
+            </div>
+            <pre id="greeter-status" class="diag" role="status"></pre>
+          </div>
+          <p class="note">The user menu shows accounts in the browser’s Linux guest.</p>
+        </div>
+        <div class="footer"><span id="greeter-dirty" class="hint" hidden>Unapplied edits</span><button id="revert-greeter" type="button" class="btn ghost">Revert</button><button id="apply-greeter" type="button" class="btn primary">Apply to greeter</button></div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="stage-overlay" aria-label="Fullscreen preview"></dialog>
+  <dialog id="source-dialog" aria-labelledby="source-dialog-title"><div class="dialog-title"><h2 id="source-dialog-title">Config source</h2><button id="close-source" type="button" class="icon-btn ghost" aria-label="Close expanded editor">×</button></div></dialog>
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <form method="dialog">
+      <div class="dialog-title">
+        <h2 id="share-title">Share preview</h2>
+        <button type="submit" value="close" class="icon-btn ghost" aria-label="Close share dialog">×</button>
+      </div>
+    </form>
+    <p>The link opens the saved appearance settings in the Hyprland preview.</p>
+    <label id="include-label"><input id="include-source" type="checkbox"> Include config source</label>
+    <p id="share-note"></p>
+    <label class="sr-only" for="share-link">Preview link</label>
+    <textarea id="share-link" readonly rows="3"></textarea>
+    <div class="dialog-actions">
+      <button id="download" type="button" class="btn">Download preview</button>
+      <button id="copy" type="button" class="btn primary">Copy link</button>
+    </div>
+    <p id="share-status" role="status"></p>
+  </dialog>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

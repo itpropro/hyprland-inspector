@@ -1,0 +1,65 @@
+import { type Appearance, readAppearance, record } from './appearance';
+import { type ConfigSource, maxConfigBytes, readPreviewSource } from './config';
+import { readWorkspaceRules, type WorkspaceRule } from './workspaces';
+import { readGreeterSource, type GreeterSource } from './greeter-config';
+
+export const maxPreviewBytes = maxConfigBytes * 2 + 80 * 1024;
+const maxFragment = 16000;
+const prefix = '#preview=';
+export interface Snapshot { version: 1; appearance: Appearance; source?: ConfigSource; workspaceRules?: WorkspaceRule[]; greeter?: GreeterSource }
+
+export function readSnapshot(raw: string): Snapshot {
+  const data = record(JSON.parse(raw));
+  const appearance = readAppearance(data?.appearance);
+  if (data?.version !== 1 || !appearance) throw new Error('This is not a supported preview file.');
+  const source = data.source === undefined ? undefined : readPreviewSource(data.source);
+  if (data.source !== undefined && !source) throw new Error('The preview has an invalid config source.');
+  const workspaceRules = data.workspaceRules === undefined ? undefined : readWorkspaceRules(data.workspaceRules);
+  if (data.workspaceRules !== undefined && !workspaceRules) throw new Error('The preview has invalid workspace rules.');
+  const greeter = data.greeter === undefined ? undefined : readGreeterSource(data.greeter);
+  if (data.greeter !== undefined && !greeter) throw new Error('The preview has an invalid greeter configuration.');
+  return { version: 1, appearance, source, workspaceRules, greeter };
+}
+
+export async function makeLink(base: string, snapshot: Snapshot): Promise<string> {
+  const stream = new Blob([JSON.stringify(snapshot)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  if (bytes.length * 4 / 3 > maxFragment) return '';
+  const fragment = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  const url = new URL(base);
+  url.hash = prefix + fragment;
+  return url.href;
+}
+
+export async function fromHash(hash: string): Promise<Snapshot | undefined> {
+  if (!hash.startsWith(prefix)) return;
+  const fragment = hash.slice(prefix.length);
+  if (fragment.length > maxFragment || !/^[A-Za-z0-9_-]+$/.test(fragment)) {
+    throw new Error('This preview link is invalid.');
+  }
+  const bytes = Uint8Array.from(atob(fragment.replaceAll('-', '+').replaceAll('_', '/')), (char) => char.charCodeAt(0));
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  let total = 0;
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return readSnapshot(text + decoder.decode());
+      total += value.byteLength;
+      if (total > maxPreviewBytes) throw new Error('This preview exceeds the size limit.');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+export function downloadSnapshot(snapshot: Snapshot) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'hyprland-preview.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
