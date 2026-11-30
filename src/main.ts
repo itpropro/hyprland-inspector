@@ -13,6 +13,7 @@ import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNa
 import { isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRulesLua, type Workspace, type WorkspaceRule } from './workspaces';
 import { companionFile, lockConfig, paperConfig } from './companion-config';
 import { examples } from './examples';
+import { readStatusBar, statusBarIds, statusBars, type StatusBarId } from './status-bars';
 
 function element<T extends HTMLElement>(id: string): T {
   const item = document.getElementById(id);
@@ -64,6 +65,8 @@ const sourceExample = element<HTMLSelectElement>('source-example');
 const loadExample = element<HTMLButtonElement>('load-example');
 const lockLoading = element('lock-loading');
 const greeterAtBoot = element<HTMLInputElement>('greeter-at-boot');
+const barSelect = element<HTMLSelectElement>('status-bar');
+const barLoading = element('status-bar-loading');
 const greeterTab = element<HTMLButtonElement>('greeter-tab');
 const greeterText = element<HTMLTextAreaElement>('greeter-source');
 const greeterCommand = element<HTMLInputElement>('greeter-command');
@@ -110,6 +113,14 @@ let draft = structuredClone(emptySource);
 let appliedSource = structuredClone(emptySource);
 let appliedName = sourceName.textContent;
 let hyprlandStatus = '';
+const barStorageKey = 'hyprland-inspector.status-bar';
+let preferredBar: StatusBarId | undefined;
+try { preferredBar = readStatusBar(localStorage.getItem(barStorageKey)); } catch { /* Storage is optional. */ }
+for (const id of statusBarIds) {
+  if (readStatusBar(id)) barSelect.add(new Option(statusBars[id].label, id));
+}
+element('status-bar-settings').hidden = barSelect.options.length === 1;
+
 const greeterStorageKey = 'hyprland-inspector.greeter';
 const savedGreeter = loadGreeterSettings();
 let greeterEnabled = savedGreeter.enabled;
@@ -904,6 +915,8 @@ function updateNativeActions() {
   loadExample.disabled = busy;
   resizePreview.disabled = phoneResolution.disabled = phoneScale.disabled = busy;
   displayButton.disabled = busy && !displayPopover.matches(':popover-open');
+  barSelect.value = preferredBar ?? '';
+  barSelect.disabled = busy || !native;
   greeterAtBoot.checked = greeterEnabled;
   greeterAtBoot.disabled = busy || !previewAvailable;
   greeterTab.disabled = !greeterEnabled || !previewAvailable;
@@ -1202,6 +1215,34 @@ function stopSession(message = '') {
   say('');
 }
 
+function rememberStatusBar(id: StatusBarId | undefined) {
+  preferredBar = id;
+  try { localStorage.setItem(barStorageKey, id ?? ''); } catch { /* Storage is optional. */ }
+}
+
+function statusBarFailed(error: unknown) {
+  rememberStatusBar(undefined);
+  updateNativeActions();
+  report(error);
+}
+
+async function chooseStatusBar(id: StatusBarId | undefined) {
+  if (!native) return;
+  barLoading.textContent = id ? 'Opening ' + statusBars[id].label + '…' : 'Hiding status bar…';
+  barLoading.hidden = false;
+  try {
+    await native.setStatusBar(id);
+    rememberStatusBar(id);
+  } finally {
+    barLoading.hidden = true;
+  }
+}
+
+barSelect.addEventListener('change', () => {
+  const id = readStatusBar(barSelect.value);
+  void runNativeAction(() => chooseStatusBar(id));
+});
+
 async function startNative() {
   if (native || !previewAvailable) return;
   sessionStarting = true;
@@ -1218,7 +1259,7 @@ async function startNative() {
       greeterRunning = running;
       syncGreeterScene();
       renderSession();
-    }, message => stopSession(message), observeBindInput, {
+    }, message => stopSession(message), observeBindInput, statusBarFailed, {
       source: appliedSource.text.trim() || appliedSource.modules?.length || appliedSource.companions?.length ? appliedSource : undefined,
       workspaceRules, overrideAppearance: appearanceOverridden, notify: receivePreviewMessage,
     }, {
@@ -1235,6 +1276,9 @@ async function startNative() {
       scene = 'greeter';
     }
     update(false);
+    sessionStarting = false;
+    renderSession();
+    if (preferredBar) await chooseStatusBar(preferredBar).catch(statusBarFailed);
   } catch (error) {
     stopSession(messageOf(error));
   } finally {

@@ -9,6 +9,7 @@
     "start": "bun run build && bun run serve",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
     "build:guest": "bash scripts/build-guest.sh",
+    "build:waybar": "bash scripts/build-waybar.sh",
     "serve": "bun run scripts/serve-static.ts"
   },
   "dependencies": {

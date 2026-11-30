@@ -9,6 +9,7 @@ import type { HardwareControl, HardwareState, NativeLaunchMode, NativeOutput } f
 import { stageBrowserSource, watchBrowserSource } from './browser-source';
 import { createPreviewHardware, previewWorkspacesLua, safeLockStyle } from './preview-source';
 import type { PreviewMessage } from './preview-events';
+import { statusBarAsset, statusBars, type StatusBar, type StatusBarId } from './status-bars';
 import { workspaceRulesLua, type WorkspaceRule } from './workspaces';
 import { companionFile, lockConfig, previewWallpaper as wallpaper, safePaperConfig } from './companion-config';
 
@@ -197,7 +198,8 @@ export async function openNative(
   onHardware: (update: { state: HardwareState; control: HardwareControl }) => void,
   onGreeter: (running: boolean) => void,
   onDisconnect: (reason: string) => void,
-  onInput?: BindInputObserver,
+  onInput: BindInputObserver | undefined,
+  onBarFailure: (error: unknown) => void,
   previewConfig?: { source?: ConfigSource; workspaceRules: WorkspaceRule[]; overrideAppearance: boolean; notify(message: PreviewMessage): void },
   boot?: BootObserver,
 ) {
@@ -230,6 +232,9 @@ export async function openNative(
   let locker: Subprocess | undefined;
   let greeter: Subprocess | undefined;
   let terminalServer: Subprocess | undefined;
+  let statusBarId: StatusBarId | undefined;
+  let statusBarProcess: Subprocess | undefined;
+  const installedBars = new Set<StatusBarId>();
   let watcher: ReturnType<typeof watchBrowserSource> | undefined;
   const apps = new Set<Subprocess>();
   const hardware = createPreviewHardware();
@@ -283,11 +288,58 @@ export async function openNative(
     onGreeter(false);
   }
 
+  async function launchStatusBar(id: StatusBarId) {
+    const entry: StatusBar = statusBars[id];
+    const path = statusBarAsset(id);
+    if (!path) throw new Error(entry.label + ' is unavailable in this build.');
+    const directory = runtime + '/status-bars/' + id;
+    if (!installedBars.has(id)) {
+      const response = await fetch(asset(path), { signal: AbortSignal.any([inputController.signal, AbortSignal.timeout(60_000)]) });
+      if (!response.ok) throw new Error(entry.label + ' could not be downloaded.');
+      await checked(vm, 'mkdir', ['-p', '--', directory]);
+      await checked(vm, 'tar', ['-xz', '-C', directory], { input: new Uint8Array(await response.arrayBuffer()) });
+      await Promise.all(Object.entries(entry.files).map(([name, contents]) => session.write(directory + '/' + name, contents)));
+      installedBars.add(id);
+    }
+    let log = '';
+    const configured = Promise.withResolvers<boolean>();
+    const process = await launch(directory + '/bin/' + entry.executable, entry.args, {
+      cwd: directory,
+      env: { ...entry.env, LD_LIBRARY_PATH: directory + '/lib', FONTCONFIG_FILE: fonts },
+    }, chunk => {
+      log = (log + chunk).slice(-3000);
+      if (log.includes(entry.ready)) configured.resolve(true);
+    });
+    const timeout = setTimeout(() => configured.resolve(false), 15_000);
+    const ready = await Promise.race([configured.promise, process.ended.then(() => false, () => false)]);
+    clearTimeout(timeout);
+    if (ready && process.exitCode === null) return process;
+    await stopProcess(process);
+    throw new Error(entry.label + ' could not open. ' + log.trim().split('\n').at(-1));
+  }
+
+  async function setStatusBar(id: StatusBarId | undefined) {
+    if (statusBarProcess && id === statusBarId) return;
+    const process = id ? await launchStatusBar(id) : undefined;
+    const previous = statusBarProcess;
+    statusBarId = id;
+    statusBarProcess = process;
+    await stopProcess(previous);
+    if (process && id) {
+      const onEnd = () => {
+        if (closed || statusBarProcess !== process) return;
+        statusBarProcess = statusBarId = undefined;
+        onBarFailure(new Error(statusBars[id].label + ' stopped.'));
+      };
+      void process.ended.then(onEnd, onEnd);
+    }
+  }
+
   async function stopDesktop() {
     watcher?.stop();
     watcher = undefined;
     locker = greeter = undefined;
-    terminalServer = undefined;
+    terminalServer = statusBarProcess = undefined;
     const desktop = compositor;
     compositor = undefined;
     await Promise.all([...apps].map(app => stopProcess(app)));
@@ -382,6 +434,14 @@ done
       return { stdout: tail.stdout, stop: () => { void tail.close().catch(() => {}); } };
     });
     await launch('hyprpaper', ['--config', runtime + '/paper.conf']);
+    if (statusBarId) {
+      try {
+        await setStatusBar(statusBarId);
+      } catch (error) {
+        statusBarId = undefined;
+        onBarFailure(error);
+      }
+    }
     observer = undefined;
   }
 
@@ -442,6 +502,7 @@ done
 
     return {
       ...input,
+      setStatusBar,
       async apply(values: Appearance, nextBindings: HardwareBindings) {
         if (await hyprctl(['eval', appearanceLua(values)]) !== 'ok') throw new Error('Hyprland rejected the appearance settings.');
         current = { ...current, appearance: values, bindings: nextBindings, overridden: true };

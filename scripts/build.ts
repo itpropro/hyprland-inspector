@@ -2,6 +2,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { guestWorker, prepareGuestImages } from './guest-boot';
+import { statusBarIds, type StatusBarId } from '../src/status-bars';
 
 const root = new URL('../', import.meta.url);
 const output = process.env.INSPECTOR_BUILD_DIR
@@ -15,6 +16,17 @@ const images = await prepareGuestImages(new URL('guest-images/', root), guest, t
 const worker = await guestWorker(await Bun.file(new URL('dist/web.mjs', sdkSource)).text(), Boolean(images.boot), trace);
 await mkdir(new URL('_chunks/', sdk), { recursive: true });
 
+const bars: Partial<Record<StatusBarId, string>> = {};
+for (const id of statusBarIds) {
+  const file = Bun.file(new URL(`guest-images/status-bars/${id}.tar.gz`, root));
+  if (!await file.exists()) continue;
+  const bytes = await file.arrayBuffer();
+  const hash = Bun.CryptoHasher.hash('sha256', bytes, 'hex');
+  const path = `guest/status-bars/${hash}/${id}.tar.gz`;
+  await Bun.write(new URL(path, output), bytes);
+  bars[id] = path;
+}
+
 const result = await Bun.build({
   entrypoints: [fileURLToPath(new URL('src/main.ts', root))],
   minify: true,
@@ -22,6 +34,7 @@ const result = await Bun.build({
   external: ['unkernel/web'],
   define: {
     GUEST_IMAGE_VERSION: JSON.stringify(images.version),
+    GUEST_STATUS_BAR_ASSETS: JSON.stringify(bars),
     GUEST_BOOT_PACK: JSON.stringify(images.boot ?? ''),
   },
 });

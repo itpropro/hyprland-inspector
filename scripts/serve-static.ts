@@ -12,6 +12,7 @@ const assets = new Set([
   'unkernel/web.mjs', 'unkernel/_chunks/core.mjs', 'unkernel/unkernel.wasm', 'unkernel/virgl.mjs', 'unkernel/virgl.wasm',
   'guest/preview-config.lua',
 ]);
+const guestStatusBarAsset = /^guest\/status-bars\/[a-f0-9]{64}\/[a-z0-9-]+\.tar\.gz$/;
 const guestAsset = /^guest\/[a-f0-9]{64}\/(?:debian\.erofs|inspector\.ext4|boot-[a-f0-9]{64}\.gz)$/;
 
 Bun.serve({
@@ -31,7 +32,7 @@ Bun.serve({
     }
 
     const name = new URL(request.url).pathname.slice(1) || 'index.html';
-    const immutable = guestAsset.test(name);
+    const immutable = guestAsset.test(name) || guestStatusBarAsset.test(name);
     if (!immutable && !assets.has(name)) return new Response(null, { status: 404 });
     const file = Bun.file(join(dist, name));
     if (!await file.exists()) return new Response(null, { status: 404 });

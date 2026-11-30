@@ -26,6 +26,14 @@ With the preview focused, use **Super Q** for a terminal, **Super C** to close t
 
 Hardware controls and supported volume, brightness, and media bindings affect the guest preview. **Binds** lists uploaded shortcuts, and **Events** shows what fired.
 
+## Status bars
+
+Choose **Session → Status bar → Waybar** to show workspaces and a clock inside Hyprland. The inspector downloads the bar on first use and remembers the selection in this browser.
+
+To include Waybar in a build, run `bun run build:waybar` on an x86-64 Linux host with Podman, then run `bun run build`. The Waybar build cross-compiles the pinned release for the ARM64 guest. It packages the executable and its linked libraries separately from the guest disk images.
+
+Add another bar in `src/status-bars.ts` and place its bundle at `guest-images/status-bars/<id>.tar.gz`. Put the executable in `bin/` and its libraries in `lib/` at the root of the archive. The registry supplies the launch arguments, default configuration files, and startup log marker.
+
 ## Import and share
 
 Select `hyprland.lua` and its modules together. The **Source** tab shows alias choices and a report of skipped and unsupported settings. The preview uses an inspector-owned Lua entry to load modules and guard process launches. The browser can only read files selected through **Open config**.
