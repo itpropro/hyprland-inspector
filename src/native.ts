@@ -306,7 +306,11 @@ async function bootKernel(output: NativeOutput) {
       await vm.mount(liveMount, liveFs);
     } else {
       emitBootStage('desktop', `Preparing input devices and seatd (${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}).`);
-      await checked(vm, '/usr/local/bin/inspector-ipc', ['init'], { user: 'root' });
+      await checked(vm, '/usr/local/bin/inspector-ipc', ['init'], {
+        user: 'root',
+        timeout: 120_000,
+        signal: AbortSignal.timeout(120_000),
+      });
       if (supportsOpfsSnapshots()) {
         try {
           const saveGen = bootSnapshotGeneration;
