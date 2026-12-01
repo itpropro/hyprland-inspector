@@ -3,9 +3,6 @@ import { join } from 'node:path';
 const host = '127.0.0.1';
 const port = Number(process.env.PORT || 4173);
 const dist = process.env.INSPECTOR_BUILD_DIR || join(import.meta.dir, '../dist');
-const origin = process.env.INSPECTOR_TAILNET_ORIGIN && new URL(process.env.INSPECTOR_TAILNET_ORIGIN);
-const login = process.env.INSPECTOR_TAILNET_LOGIN;
-if (Boolean(origin) !== Boolean(login)) throw new Error('Set both tailnet origin and login to serve this build through Tailscale.');
 
 const mutableAssets = new Set([
   'index.html', 'manifest.webmanifest', 'icon.svg', 'coi-sw.js', 'THIRD-PARTY-NOTICES.txt',
@@ -17,15 +14,8 @@ const precompressed = /\.(?:html|js|mjs|css|lua|wasm|txt|svg|webmanifest)$/;
 Bun.serve({
   hostname: host,
   port,
-  async fetch(request, server) {
+  async fetch(request) {
     const headers = request.headers;
-    const hostname = headers.get('host');
-    const forwardedHost = headers.get('x-forwarded-host');
-    const forwardedProto = headers.get('x-forwarded-proto');
-    const local = hostname === `${host}:${server.port}` && !forwardedHost && !forwardedProto;
-    const tailnet = origin && hostname === origin.host && forwardedHost === hostname && forwardedProto === 'https'
-      && headers.get('tailscale-user-login') === login;
-    if (!local && !tailnet) return new Response('Open this page from the allowed Tailscale account.', { status: 403 });
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     }

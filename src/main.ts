@@ -175,7 +175,7 @@ const previewAvailable = canStartNative();
 let sessionStarting = previewAvailable;
 let sessionError = '';
 let greeterRunning = false;
-const privateLink = location.hostname.endsWith('.ts.net') || location.hostname === '127.0.0.1';
+const privateLink = location.hostname === '127.0.0.1' || location.hostname === 'localhost' || location.hostname === '[::1]';
 let native: Awaited<ReturnType<typeof openNative>> | undefined;
 const bindsPanel = wireBindsPanel(nativeDesktop, keys => native?.triggerBind(keys) ?? false, showBinds, clearPendingBinds, jumpToBindSource, exitSubmap);
 let sourceReport: PreviewReport | undefined;

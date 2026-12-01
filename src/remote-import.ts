@@ -159,7 +159,7 @@ function resolveSymlinkTarget(linkPath: string, rawTarget: string, allBlobs: Rea
     const joined = stack.join('/');
     if (allBlobs.has(joined)) return allBlobs.get(joined);
   }
-  // Match absolute dotfiles symlinks (e.g. /home/user/.config/waybar/configs/Luka) by longest path suffix.
+  // Match absolute dotfiles symlinks (e.g. /home/user/.config/waybar/configs/custom) by longest path suffix.
   const parts = target.split('/').filter(Boolean);
   for (let i = 0; i < parts.length; i++) {
     const suffix = parts.slice(i).join('/');
