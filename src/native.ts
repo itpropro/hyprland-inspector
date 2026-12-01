@@ -371,8 +371,11 @@ export async function openNative(
     if (terminalServer && terminalServer.exitCode === null) return socket;
     if (terminalServerPromise) return terminalServerPromise;
     const starting = (async () => {
-      const child = await launch('foot', ['--config=/dev/null', '--override=colors-dark.alpha=0.88',
-        '--font=Terminus:pixelsize=16', '--server=' + socket], { env: { FONTCONFIG_FILE: fonts } });
+      // Foot 1.28 binds ext-background-effect-v1 unconditionally and clears its blur region when
+      // colors-dark.blur is off or alpha == 1.0. 0.99999 (0xfffe -> 8-bit 0xff) keeps the surface
+      // 100% opaque while still advertising a full blur region so Hyprland controls opacity and blur.
+      const child = await launch('foot', ['--config=/dev/null', '--override=colors-dark.alpha=0.99999',
+        '--override=colors-dark.blur=yes', '--font=Terminus:pixelsize=16', '--server=' + socket], { env: { FONTCONFIG_FILE: fonts } });
       const wait = new AbortController();
       try {
         const ready = await Promise.race([

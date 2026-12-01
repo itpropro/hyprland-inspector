@@ -1648,7 +1648,7 @@ function syncGreeterScene() {
 }
 
 async function enterScene(next: Scene, announceLock = true) {
-  if (next === 'greeter' && !greeterPanel.enabled) return;
+  if (next === 'greeter' && greeterPanel.tabDisabled) return;
   const desktop = native;
   if (desktop) {
     if (locked && next !== 'lock') {

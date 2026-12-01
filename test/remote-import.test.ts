@@ -26,6 +26,12 @@ test('parses GitHub repos, subpaths, Gists, HTTPS URLs, and rejects unsafe input
   expect(parseRemoteInput('https://gist.github.com/alice/0123456789abcdef0123456789abcdef')).toEqual({
     kind: 'gist', id: '0123456789abcdef0123456789abcdef',
   });
+  expect(parseRemoteInput('0123456789abcdef0123456789abcdef')).toEqual({
+    kind: 'gist', id: '0123456789abcdef0123456789abcdef',
+  });
+  expect(parseRemoteInput('gist:0123456789abcdef0123456789abcdef')).toEqual({
+    kind: 'gist', id: '0123456789abcdef0123456789abcdef',
+  });
   expect(parseRemoteInput('https://example.org/rice/preview.json')).toEqual({
     kind: 'url', url: 'https://example.org/rice/preview.json',
   });
@@ -125,6 +131,37 @@ test('imports multi-file Gists and snapshot Gists without misclassifying README 
   expect(snapResult.isSnapshot).toBe(true);
   expect(snapResult.appearance.rounding).toBe(16);
   expect(snapResult.workspaceRules).toEqual([{ selector: '2', layout: 'master' }]);
+
+  const suiteResult = await importRemote({ kind: 'gist', id: gistId }, mockFetch({
+    [`https://api.github.com/gists/${gistId}`]: {
+      description: 'Full desktop styling',
+      files: {
+        'hyprland.lua': { content: 'hl.config({ decoration = { rounding = 10, active_opacity = 1.0, inactive_opacity = 0.8 } })' },
+        'hyprpaper.conf': { content: 'splash = false\nwallpaper {\n  monitor =\n  fit_mode = cover\n}\n' },
+        'hyprlock.conf': { content: 'background {\n  blur_passes = 3\n  brightness = 0.8\n}\n' },
+        'mocha.css': { content: '@define-color text #cdd6f4;\n' },
+        'starship.toml': { content: 'add_newline = false\n' },
+        'tuigreet.toml': { content: '[theme]\ntext = "cyan"\nborder = "magenta"\n' },
+        'waybar-config.jsonc': { content: '{ "modules-left": ["hyprland/workspaces"], "modules-right": ["clock"] }' },
+        'waybar.css': { content: '@import "mocha.css";\nwindow#waybar { color: @text; }\n' },
+      },
+    },
+  }));
+  expect(suiteResult.source?.companions?.map(c => c.name).sort()).toEqual(['hyprlock.conf', 'hyprpaper.conf']);
+  expect(suiteResult.waybar?.entry).toBe('waybar-config.jsonc');
+  expect(suiteResult.waybar?.style).toBe('waybar.css');
+  expect(suiteResult.greeter?.toml).toContain('border = "magenta"');
+
+  const companionOnly = await importRemote({ kind: 'gist', id: gistId }, mockFetch({
+    [`https://api.github.com/gists/${gistId}`]: {
+      description: 'Lock and wallpaper',
+      files: {
+        'hyprlock.conf': { content: 'background {\n  blur_passes = 3\n}\n' },
+        'hyprpaper.conf': { content: 'splash = false\n' },
+      },
+    },
+  }));
+  expect(companionOnly.source?.companions?.map(c => c.name).sort()).toEqual(['hyprlock.conf', 'hyprpaper.conf']);
 });
 
 test('round-trips compact deflate-raw preview links and canonical remote links', async () => {

@@ -86,10 +86,14 @@ export function wireGreeterPanel(callbacks: GreeterPanelCallbacks) {
     }
   }
 
+  function hasConfig() {
+    return Boolean(applied.toml.trim() || applied.command.trim());
+  }
+
   function syncUi() {
     const busy = callbacks.isBusy() || pending;
     const dirty = isDirty();
-    const active = enabled && callbacks.previewAvailable;
+    const active = (enabled || hasConfig()) && callbacks.previewAvailable;
     atBoot.checked = enabled;
     atBoot.disabled = busy || !callbacks.previewAvailable;
     fields.disabled = !active;
@@ -206,9 +210,10 @@ export function wireGreeterPanel(callbacks: GreeterPanelCallbacks) {
 
   return {
     get enabled() { return enabled; },
+    get hasConfig() { return hasConfig(); },
     get pending() { return pending; },
     get applied() { return applied; },
-    get tabDisabled() { return !enabled || !callbacks.previewAvailable; },
+    get tabDisabled() { return (!enabled && !hasConfig()) || !callbacks.previewAvailable; },
     isDirty,
     syncUi,
     reset() {

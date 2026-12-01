@@ -121,6 +121,7 @@ export function parseRemoteInput(input: string): RemoteRef | undefined {
     }
     return { kind: 'url', url: url.href };
   }
+  if (gistIdPattern.test(trimmed)) return { kind: 'gist', id: trimmed };
   return parseGhSpec(trimmed);
 }
 
@@ -720,6 +721,9 @@ async function importGitHubGist(
     const modules = hyprConfFiles.filter(([name]) => name !== entry[0]).map(([name, text]) => ({ name, text }));
     const companions = companionFiles.map(([name, text]) => ({ name, text }));
     source = readPreviewSource({ format: 'conf', name: entry[0], text: entry[1], ...(modules.length ? { modules } : {}), ...(companions.length ? { companions } : {}) });
+  } else if (companionFiles.length) {
+    const companions = companionFiles.map(([name, text]) => ({ name, text }));
+    source = readPreviewSource({ format: 'lua', name: 'hyprland.lua', text: '', companions });
   }
 
   const wbFiles: Record<string, string> = {};
@@ -730,13 +734,24 @@ async function importGitHubGist(
       wbFiles[name] = content;
     }
   }
-  const wbEntry = Object.keys(wbFiles).find(name => /^config(?:\.jsonc?)?$/i.test(name))
-    ?? Object.keys(wbFiles).find(name => waybarFileKind(name) === 'config');
-  const wbStyle = Object.keys(wbFiles).find(name => name.toLowerCase() === 'style.css')
-    ?? Object.keys(wbFiles).find(name => waybarFileKind(name) === 'style');
+  const wbNames = Object.keys(wbFiles);
+  const wbConfigs = wbNames.filter(name => waybarFileKind(name) === 'config');
+  const wbStyles = wbNames.filter(name => waybarFileKind(name) === 'style');
+  const importedStyles = new Set(wbStyles.flatMap(name =>
+    waybarReferences('style', wbFiles[name]!).map(ref => ref.split('/').at(-1)?.toLowerCase() ?? '')));
+  const wbEntry = wbConfigs.find(name => /^config(?:\.jsonc?)?$/i.test(name))
+    ?? wbConfigs.find(name => /waybar|config/i.test(name))
+    ?? wbConfigs[0];
+  const wbStyle = wbStyles.find(name => name.toLowerCase() === 'style.css')
+    ?? wbStyles.find(name => /(?:waybar|style)/i.test(name))
+    ?? wbStyles.find(name => !importedStyles.has(name.toLowerCase()))
+    ?? wbStyles[0];
   const waybar = wbEntry ? readWaybarSource({ entry: wbEntry, ...(wbStyle ? { style: wbStyle } : {}), files: wbFiles }) : undefined;
 
-  const tomlEntry = [...loaded.entries()].find(([name]) => /\.toml$/i.test(name));
+  const tomlFiles = [...loaded.entries()].filter(([name]) => /\.toml$/i.test(name));
+  const tomlEntry = tomlFiles.find(([name]) => /tuigreet|greetd/i.test(name))
+    ?? tomlFiles.find(([, content]) => /^\s*\[(?:theme|display|remember|user_menu|session|layout)\]\s*$/m.test(content))
+    ?? tomlFiles[0];
   const greeter = tomlEntry ? readGreeterSource({ toml: tomlEntry[1], command: '' }) : undefined;
 
   const label = (typeof data?.description === 'string' && data.description.trim().slice(0, 48)) || `Gist ${ref.id.slice(0, 8)}`;
