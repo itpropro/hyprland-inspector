@@ -6,9 +6,8 @@ const dist = process.env.INSPECTOR_BUILD_DIR || join(import.meta.dir, '../dist')
 
 const mutableAssets = new Set([
   'index.html', 'manifest.webmanifest', 'icon.svg', 'coi-sw.js', 'THIRD-PARTY-NOTICES.txt',
-  'unkernel/web.mjs', 'unkernel/_chunks/core.mjs', 'unkernel/virgl.mjs', 'unkernel/virgl.wasm',
 ]);
-const immutableAsset = /^(?:main\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css|guest\/preview-config\.[a-f0-9]{16}\.lua|guest\/[a-f0-9]{64}\/inspector\.erofs|guest\/waybar\/[a-f0-9]{64}\/waybar\.tar\.gz|unkernel\/kernel-(?:smp|up)-[a-f0-9]{64}\.wasm\.gz)$/;
+const immutableAsset = /^(?:main\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css|guest\/preview-config\.[a-f0-9]{16}\.lua|guest\/[a-f0-9]{64}\/inspector\.erofs|guest\/waybar\/[a-f0-9]{64}\/waybar\.tar\.gz|unkernel\/kernel-(?:smp|up)-[a-f0-9]{64}\.wasm\.gz|unkernel\/[a-f0-9]{16}\/(?:web\.mjs|_chunks\/core\.mjs|virgl\.mjs|virgl\.wasm))$/;
 const precompressed = /\.(?:html|js|mjs|css|lua|wasm|txt|svg|webmanifest)$/;
 
 Bun.serve({

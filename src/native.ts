@@ -110,8 +110,8 @@ export function extractTarToMemoryFs(fs: MemoryFs, root: string, tar: Uint8Array
   }
 }
 
-function desiredCpus(sharedMemory: boolean) {
-  return sharedMemory && (navigator.hardwareConcurrency || 2) >= 2 ? 2 : 1;
+function desiredCpus(canUseSmp: boolean) {
+  return canUseSmp && (navigator.hardwareConcurrency || 2) >= 2 ? 2 : 1;
 }
 
 async function compileKernel(cpus: number, stage?: BootObserver['stage']): Promise<WebAssembly.Module> {
@@ -148,7 +148,7 @@ async function compileKernel(cpus: number, stage?: BootObserver['stage']): Promi
 export function prewarmRuntime() {
   if (!canStartNative()) return;
   void loadPrelude().catch(() => {});
-  void loadSdk().then(sdk => compileKernel(desiredCpus(sdk.sharedMemoryAvailable()), emitBootStage)).catch(() => {});
+  void loadSdk().then(sdk => compileKernel(desiredCpus(!sdk.webCpuBlocker({ worker: true })), emitBootStage)).catch(() => {});
 }
 
 /** Boot the Linux guest early so remote config fetches overlap with kernel startup. */
@@ -223,8 +223,9 @@ function reportKernelProgress(progress: BootProgress, stage: BootObserver['stage
 
 async function bootKernel(output: NativeOutput) {
   const sdk = await loadSdk();
-  const { createKernel, domCodeToLinux, MemoryFs, sharedMemoryAvailable } = sdk;
-  const cpus = desiredCpus(sharedMemoryAvailable());
+  const { autoMemoryMiB, createKernel, domCodeToLinux, MemoryFs, webCpuBlocker } = sdk;
+  const cpus = desiredCpus(!webCpuBlocker({ worker: true }));
+  const memoryMiB = Math.min(768, Math.max(512, autoMemoryMiB().mib));
   const kernel = await compileKernel(cpus, emitBootStage);
 
   const decoder = new TextDecoder();
@@ -235,7 +236,7 @@ async function bootKernel(output: NativeOutput) {
     worker: true,
     cpus,
     distro: guestDistroUrl(),
-    memoryMiB: 768,
+    memoryMiB,
     gpu: true,
     gl: { eager: true, forwarder: false },
     display: { width: output.width, height: output.height },

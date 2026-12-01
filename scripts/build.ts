@@ -98,7 +98,7 @@ if (!await Bun.file(erofsSource).exists()) {
   throw new Error('Run bun run build:guest to prepare guest-images/inspector.erofs.');
 }
 
-await mkdir(new URL('_chunks/', sdk), { recursive: true });
+await mkdir(sdk, { recursive: true });
 await mkdir(guest, { recursive: true });
 
 const erofsHash = await hashFileStream(erofsSource);
@@ -168,14 +168,30 @@ const mainBytes = new Uint8Array(await result.outputs[0]!.arrayBuffer());
 const mainHash = Bun.CryptoHasher.hash('sha256', mainBytes, 'hex').slice(0, 16);
 const mainName = `main.${mainHash}.js`;
 
+const sdkFiles = ['web.mjs', '_chunks/core.mjs', 'virgl.mjs', 'virgl.wasm'] as const;
+const sdkEntries = await Promise.all(sdkFiles.map(async name => ({
+  name,
+  bytes: await Bun.file(new URL('dist/' + name, sdkSource)).bytes(),
+})));
+const sdkHasher = new Bun.CryptoHasher('sha256');
+for (const { name, bytes } of sdkEntries) {
+  sdkHasher.update(name);
+  sdkHasher.update('\0');
+  sdkHasher.update(bytes);
+}
+const sdkHash = sdkHasher.digest('hex').slice(0, 16);
+const sdkVersionDir = new URL(`${sdkHash}/`, sdk);
+await mkdir(new URL('_chunks/', sdkVersionDir), { recursive: true });
+
 const rawHtml = await Bun.file(new URL('src/index.html', root)).text();
 const preloads = [
-  `<link rel="modulepreload" href="./unkernel/web.mjs">`,
-  `<link rel="modulepreload" href="./unkernel/_chunks/core.mjs">`,
-  `<link rel="modulepreload" href="./unkernel/virgl.mjs">`,
-  `<link rel="preload" href="./unkernel/virgl.wasm" as="fetch" crossorigin>`,
+  `<link rel="modulepreload" href="./unkernel/${sdkHash}/web.mjs">`,
+  `<link rel="modulepreload" href="./unkernel/${sdkHash}/_chunks/core.mjs">`,
+  `<link rel="modulepreload" href="./unkernel/${sdkHash}/virgl.mjs">`,
+  `<link rel="preload" href="./unkernel/${sdkHash}/virgl.wasm" as="fetch" crossorigin>`,
 ].join('\n  ');
 const html = rawHtml
+  .replace('./unkernel/web.mjs', `./unkernel/${sdkHash}/web.mjs`)
   .replace('./style.css', `./${cssName}`)
   .replace('./main.js', `./${mainName}`)
   .replace('</head>', `  ${preloads}\n</head>`);
@@ -195,10 +211,12 @@ for (const entry of await readdir(guest)) {
 for (const entry of await readdir(sdk)) {
   if (/^kernel-(?:smp|up)-[a-f0-9]{64}\.wasm\.gz$/.test(entry) && entry !== kernelSmpName && entry !== kernelUpName) {
     await rm(new URL(entry, sdk), { force: true });
+  } else if ((/^[a-f0-9]{16}$/.test(entry) && entry !== sdkHash)
+    || /^(?:_chunks|web\.mjs(?:\.gz)?|virgl\.(?:mjs|wasm)(?:\.gz)?)$/.test(entry)) {
+    await rm(new URL(entry, sdk), { recursive: true, force: true });
   }
 }
 
-const sdkFiles = ['web.mjs', '_chunks/core.mjs', 'virgl.mjs', 'virgl.wasm'];
 const noticeFiles = [
   new URL('LICENSE', sdkSource),
   new URL('LICENSE-MIT', sdkSource),
@@ -224,5 +242,5 @@ await Promise.all([
   Bun.write(new URL('.nojekyll', output), ''),
   Bun.write(new URL(kernelSmpName, sdk), kernelSmpGz),
   Bun.write(new URL(kernelUpName, sdk), kernelUpGz),
-  ...sdkFiles.map(async name => writeWithGzip(new URL(name, sdk), await Bun.file(new URL('dist/' + name, sdkSource)).bytes())),
+  ...sdkEntries.map(({ name, bytes }) => writeWithGzip(new URL(name, sdkVersionDir), bytes)),
 ]);

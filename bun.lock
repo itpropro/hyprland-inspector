@@ -7,7 +7,7 @@
       "dependencies": {
         "luaparse": "^0.3.1",
         "smol-toml": "^1.9.1",
-        "unkernel": "0.2.0-261128-df6d726",
+        "unkernel": "0.3.0-261130-3ef745b",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -73,7 +73,7 @@
 
     "undici-types": ["undici-types@8.14.0", "", {}, "sha512-adaTpowOLjSeKhwA1+gEN/F8Bw/wmKH7Csw+01zmDB1TAYJ+COEn/Cfb9RXSUdssbZOdPBRvI6wOubXyzbiotQ=="],
 
-    "unkernel": ["unkernel@0.2.0-261128-df6d726", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-nr1ci+83I3Fyfgkiem+Qyr3Eu8/ruk7Gw1IQJ+w+aU+ZVRiCIGG/1v5D1M4Keee3wmbTz9QqGNLZx1ZSHhlDOg=="],
+    "unkernel": ["unkernel@0.3.0-261130-3ef745b", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-ukgZqrvkXCq6Z1vEx1c6lbxme8D87pvbTHEXZ9eAPqklg2GkoA6joi2IBydoV/2Z4MgYwPIJV8uOQY3FwDLIPA=="],
 
     "@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
   }

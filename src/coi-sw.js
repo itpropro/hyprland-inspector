@@ -14,6 +14,9 @@ function classifyImmutable(pathname) {
   if ((match = /\/guest\/([a-f0-9]{64})\/inspector\.erofs$/.exec(pathname))) return { category: 'erofs', hash: match[1] };
   if ((match = /\/unkernel\/kernel-smp-([a-f0-9]{64})\.wasm\.gz$/.exec(pathname))) return { category: 'kernel-smp', hash: match[1] };
   if ((match = /\/unkernel\/kernel-up-([a-f0-9]{64})\.wasm\.gz$/.exec(pathname))) return { category: 'kernel-up', hash: match[1] };
+  if ((match = /\/unkernel\/([a-f0-9]{16})\/(web\.mjs|_chunks\/core\.mjs|virgl\.mjs|virgl\.wasm)$/.exec(pathname))) {
+    return { category: 'unkernel-sdk:' + match[2], hash: match[1] };
+  }
   if ((match = /\/guest\/waybar\/([a-f0-9]{64})\/waybar\.tar\.gz$/.exec(pathname))) return { category: 'waybar', hash: match[1] };
   if ((match = /\/guest\/preview-config\.([a-f0-9]{16})\.lua$/.exec(pathname))) return { category: 'prelude', hash: match[1] };
   if ((match = /\/main\.([a-f0-9]{16})\.js$/.exec(pathname))) return { category: 'main-js', hash: match[1] };
