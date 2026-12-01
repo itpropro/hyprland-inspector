@@ -15,7 +15,7 @@ function findLua(): string | undefined {
 
 const lua = findLua();
 const testInLua = test.skipIf(!lua);
-const prelude = Bun.file(new URL('../server/preview-config.lua', import.meta.url));
+const prelude = Bun.file(new URL('../src/preview-config.lua', import.meta.url));
 
 // Substitute the Hyprland boundary and any host effects. Lua itself still loads
 // the real prelude and runs the uploaded files with its production environment.
@@ -116,7 +116,8 @@ testInLua('isolates the Lua environment while preserving uploaded module and fil
     assert(blocked(io.open, dataPath, "r+"), "io.open allowed writes")
     local data = assert(io.open(dataPath, "r"))
     assert(data:read("*a"):find("preview fixture", 1, true))
-    data:close()
+    io.close(data)
+    assert(type(os.getenv("PATH")) == "string", "synthetic PATH should be available")
     package.path = home .. "/.config/hypr/?.lua;" .. package.path
     assert(require("fixture")() == "preview fixture", "the uploaded module return was lost")
   `);

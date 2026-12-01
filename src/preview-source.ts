@@ -1,4 +1,4 @@
-import { record } from './appearance';
+import { record, utf8Bytes } from './appearance';
 import { moduleAliases, type ConfigSource } from './config';
 import { hardwareKeys, parseHardwareCommand, readHardwareKey, type HardwareAction, type HardwareBindings, type HardwareKey } from './hardware';
 import { initialHardware, type HardwareControl, type HardwareState } from './native-settings';
@@ -8,15 +8,20 @@ import { companionFile } from './companion-config';
 
 // Pass uploaded data to the trusted wrapper through literals, never as part of its code.
 function luaString(value: string) {
-  return '"' + Array.from(new TextEncoder().encode(value), byte => '\\' + String(byte).padStart(3, '0')).join('') + '"';
+  return '"' + Array.from(utf8Bytes(value), byte => '\\' + String(byte).padStart(3, '0')).join('') + '"';
 }
 
-export function preparePreviewSource(home: string, source: ConfigSource | undefined, prelude: string, defaults?: string) {
+export function preparePreviewSource(
+  home: string,
+  source: ConfigSource | undefined,
+  prelude: string,
+  defaults?: string,
+  log = home + '/inspector-events.jsonl',
+) {
   const entry = source?.name || 'hyprland.lua';
   const files = source ? [{ name: entry, text: source.text }, ...source.modules ?? []] : [];
   const aliases = source ? moduleAliases(source).flatMap(({ name, selected }) =>
     selected ? ['[' + luaString(name) + ']=' + luaString(selected)] : []) : [];
-  const log = home + '/inspector-events.jsonl';
   const invoke = `previewLoad(${luaString(home)}, {${files.map(({ name }) => luaString(name)).join(',')}}, {${aliases.join(',')}}, ${source ? luaString(entry) : 'nil'}, ${luaString(log)}, ${defaults ?? 'nil'})\n`;
   return { log, script: prelude + '\n' + invoke, files: [...files, ...source?.companions ?? []] };
 }
@@ -44,45 +49,6 @@ export function previewDefaultBindsLua(hasSource: boolean) {
       `bind("${key}", "Simulated hardware", "", function() event("hardware-key", {key = "${key}"}) end, { locked = true })`),
   ];
   return `function(bind, native, event)\n${binds.join('\n')}\nend`;
-}
-
-export function previewWorkspacesLua(log: string) {
-  return String.raw`do
-    local previous, pending, bytes = nil, nil, 0
-    local function quote(value)
-        return '"' .. value:gsub('[%z\1-\31\\"]', function(c)
-            if c == '\\' or c == '"' then return '\\' .. c end
-            return string.format("\\u%04x", c:byte())
-        end) .. '"'
-    end
-    local function snapshot()
-        pending = nil
-        local active = hl.get_active_special_workspace() or hl.get_active_workspace()
-        local rows = {}
-        for _, ws in ipairs(hl.get_workspaces()) do
-            local address = ws.addressable_name
-            if not ws.special and not ws.id and not address:match("^name:") then address = "name:" .. address end
-            rows[#rows + 1] = ('{"selector":%s,"name":%s,"layout":%s,"active":%s}'):format(
-                quote(address), quote(ws.name), quote(ws.tiled_layout), tostring(ws == active))
-        end
-        local line = '{"type":"workspaces","workspaces":[' .. table.concat(rows, ",") .. ']}\n'
-        if line == previous or bytes + #line > 2097152 then return end
-        local file = io.open(${luaString(log)}, "ab")
-        if not file then return end
-        file:write(line)
-        file:close()
-        previous, bytes = line, bytes + #line
-    end
-    local function refresh()
-        if not pending then pending = hl.timer(snapshot, { timeout = 25, type = "oneshot" }) end
-    end
-    for _, event in ipairs({"workspace.active", "workspace.created", "workspace.removed",
-        "workspace.special_active", "config.props_refreshed", "hyprland.start"}) do
-        hl.on(event, refresh)
-    end
-    refresh()
-end
-`;
 }
 
 export function safeLockStyle(base: string, source?: ConfigSource) {
@@ -254,6 +220,9 @@ export function createPreviewEvents(home: string, hardware: ReturnType<typeof cr
     if (data.type === 'workspaces') {
       const workspaces = readWorkspaces(data.workspaces);
       if (workspaces) send({ type: 'workspaces', workspaces });
+    }
+    if (data.type === 'submap' && typeof data.name === 'string') {
+      send({ type: 'submap', name: data.name });
     }
     if (data.type === 'hardware-key') {
       const key = readHardwareKey(data.key);

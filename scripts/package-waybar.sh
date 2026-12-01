@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive
 dpkg --add-architecture arm64
 apt-get update -qq
 apt-get install -y --no-install-recommends \
-  gcc g++ g++-aarch64-linux-gnu meson ninja-build pkgconf python3 \
+  gcc g++ g++-aarch64-linux-gnu meson ninja-build pkgconf python3 erofs-utils \
   libwayland-bin libwayland-dev:arm64 wayland-protocols \
   libgtkmm-3.0-dev:arm64 libgtk-layer-shell-dev:arm64 \
   libjsoncpp-dev:arm64 libfmt-dev:arm64 libspdlog-dev:arm64 \
@@ -40,7 +40,7 @@ mkdir -p bar/bin bar/lib bar/licenses
 cp build/waybar bar/bin/waybar
 aarch64-linux-gnu-strip bar/bin/waybar
 cp source/LICENSE bar/licenses/waybar
-# Follow the ELF dependencies. The guest supplies its own glibc and loader.
+# Follow the ELF dependencies. Skip glibc and libraries already present in inspector.erofs.
 python3 - <<'PY'
 import re
 import shutil
@@ -49,11 +49,21 @@ from pathlib import Path
 
 output = Path('bar')
 libraries = Path('/usr/lib/aarch64-linux-gnu')
-guest_glibc = {
+guest_libs = {
     'ld-linux-aarch64.so.1', 'libc.so.6', 'libdl.so.2', 'libm.so.6',
     'libpthread.so.0', 'libresolv.so.2', 'librt.so.1', 'libutil.so.1',
 }
-seen = set(guest_glibc)
+erofs = Path('/input/inspector.erofs')
+if erofs.is_file():
+    listing = subprocess.check_output(['dump.erofs', '--ls', '--path=/usr/lib/aarch64-linux-gnu', str(erofs)], text=True)
+    for line in listing.splitlines():
+        parts = line.split()
+        if parts and '.so' in parts[-1]:
+            guest_libs.add(parts[-1])
+print(f"Deduplicating Waybar against {len(guest_libs)} guest libraries")
+
+seen = set(guest_libs)
+bundled = 0
 queue = [output / 'bin/waybar']
 while queue:
     binary = queue.pop()
@@ -64,12 +74,21 @@ while queue:
         seen.add(soname)
         path = libraries / soname
         actual = path.resolve(strict=True)
-        shutil.copyfile(actual, output / 'lib' / soname)
+        dest = output / 'lib' / soname
+        shutil.copyfile(actual, dest)
+        subprocess.run(['aarch64-linux-gnu-strip', '--strip-unneeded', str(dest)], check=True)
+        bundled += 1
         queue.append(actual)
         owner = subprocess.check_output(['dpkg-query', '-S', actual], text=True).split(': ')
         package = owner[0].split(':')[0]
         copyright_path = Path('/usr/share/doc') / package / 'copyright'
         shutil.copyfile(copyright_path, output / 'licenses' / package)
+print(f"Bundled {bundled} Waybar-only libraries")
 PY
 
-tar --sort=name --mtime=@0 --owner=0 --group=0 -czf /output/waybar.tar.gz -C bar bin lib licenses
+if [ -d /input/fonts ]; then
+  mkdir -p bar/fonts
+  cp /input/fonts/*.ttf bar/fonts/
+fi
+
+tar --sort=name --mtime=@0 --owner=0 --group=0 -czf /output/waybar.tar.gz -C bar bin lib licenses $([ -d bar/fonts ] && printf fonts)

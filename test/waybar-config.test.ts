@@ -52,3 +52,48 @@ test('keeps separate top and bottom bars and rejects out-of-folder filenames', (
   expect(files['config.jsonc']).not.toContain('do-not-run');
   expect(readWaybarSource({ entry: 'config', files: { config: '{}', '../extra.css': '' } })).toBeUndefined();
 });
+
+test('resolves nested Waybar layouts, extensionless includes, and wildcard persistent workspaces', () => {
+  const { files } = compileWaybar({
+    entry: 'Layouts/main.jsonc',
+    style: 'themes/dark/style.css',
+    files: {
+      'Layouts/main.jsonc': '{ "include": ["$HOME/.config/waybar/Modules"], "modules-left": ["hyprland/workspaces"], "modules-right": ["clock"] }',
+      Modules: '{ "hyprland/workspaces": { "persistent-workspaces": { "*": [1, 2, 3] } }, "clock": { "format": "{:%H:%M}" } }',
+      'themes/dark/style.css': '@import "../../colors.css"; window#waybar { color: @fg; }',
+      'colors.css': '@define-color fg #abcdef;',
+    },
+  }, '');
+  const config = JSON.parse(files['config.jsonc']);
+  expect(config['hyprland/workspaces']['persistent-workspaces']).toEqual({ '1': [], '2': [], '3': [] });
+  expect(files['style.css']).toBe('@define-color fg #abcdef; window#waybar { color: @fg; }');
+});
+
+test('simulates custom exec icons, hides conditional exec-if modules, and fills user/systemd samples', () => {
+  const { files } = compileWaybar({
+    entry: 'config.jsonc',
+    files: {
+      'config.jsonc': `{
+        "modules-left": ["user", "systemd-failed-units"],
+        "modules-right": ["custom/recording", "custom/media", "custom/updatespacman", "custom/logout_menu", "idle_inhibitor", "hyprland/language"],
+        "user": { "format": "{user} ({work_H}h {work_M}m)" },
+        "systemd-failed-units": { "format": "✗ {nr_failed}" },
+        "custom/recording": { "exec": "check_rec", "exec-if": "pgrep wl-screenrec" },
+        "custom/media": { "format": "{icon}󰎈", "format-icons": { "Playing": "", "Paused": "" }, "exec": "playerctl" },
+        "custom/updatespacman": { "format": "{} 󰏗", "exec": "checkupdates | wc -l" },
+        "custom/logout_menu": { "exec": "echo '{ \\"text\\":\\"󰐥\\", \\"tooltip\\": \\"logout\\" }'" },
+        "idle_inhibitor": { "format": "{icon}", "format-icons": { "activated": "󰛐", "deactivated": "󰛑" } },
+        "hyprland/language": { "format-en": "🇺🇸 ENG (US)" }
+      }`,
+    },
+  }, '');
+  const config = JSON.parse(files['config.jsonc']);
+  expect(config['modules-right']).not.toContain('custom/recording');
+  expect(config['custom/preview-user'].format).toBe('user (2h 14m)');
+  expect(config['custom/preview-systemd-failed-units'].format).toBe('✗ 0');
+  expect(config['custom/media'].format).toBe('󰎈');
+  expect(config['custom/updatespacman'].format).toBe('3 󰏗');
+  expect(config['custom/logout_menu'].format).toBe('󰐥');
+  expect(config['custom/preview-idle_inhibitor'].format).toBe('󰛑');
+  expect(config['hyprland/language']['format-en']).toBe('🇺🇸 ENG (US)');
+});

@@ -1,0 +1,12 @@
+{
+  "name": "Hyprland Inspector",
+  "short_name": "Hyprland",
+  "start_url": ".",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "background_color": "#13171d",
+  "theme_color": "#13171d",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

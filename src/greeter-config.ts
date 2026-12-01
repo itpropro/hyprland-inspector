@@ -1,12 +1,11 @@
-import { record } from './appearance';
+import { record, utf8Length } from './appearance';
 
 export interface GreeterSource { toml: string; command: string }
 
 export function readGreeterSource(raw: unknown): GreeterSource | undefined {
   const { toml, command } = record(raw) ?? {};
   if (typeof toml !== 'string' || typeof command !== 'string') return;
-  const encoder = new TextEncoder();
-  if (encoder.encode(toml).length > 32 * 1024 || encoder.encode(command).length > 4 * 1024) return;
+  if (utf8Length(toml) > 32 * 1024 || utf8Length(command) > 4 * 1024) return;
   return { toml, command };
 }
 

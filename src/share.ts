@@ -1,4 +1,4 @@
-import { type Appearance, readAppearance, record } from './appearance';
+import { defaults, keys, readAppearance, record, type Appearance } from './appearance';
 import { type ConfigSource, maxConfigBytes, readPreviewSource } from './config';
 import { readWorkspaceRules, type WorkspaceRule } from './workspaces';
 import { readGreeterSource, type GreeterSource } from './greeter-config';
@@ -9,9 +9,26 @@ const maxFragment = 16000;
 const prefix = '#preview=';
 export interface Snapshot { version: 1; appearance: Appearance; source?: ConfigSource; workspaceRules?: WorkspaceRule[]; greeter?: GreeterSource; waybar?: WaybarSource }
 
+function compactAppearance(appearance: Appearance): Partial<Appearance> {
+  const diff: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (appearance[key] !== defaults[key]) diff[key] = appearance[key];
+  }
+  return diff as Partial<Appearance>;
+}
+
+function encodeBase64Url(bytes: Uint8Array) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
 export function readSnapshot(raw: string): Snapshot {
   const data = record(JSON.parse(raw));
-  const appearance = readAppearance(data?.appearance);
+  const rawAppearance = record(data?.appearance);
+  const appearance = rawAppearance ? readAppearance({ ...defaults, ...rawAppearance }) : undefined;
   if (data?.version !== 1 || !appearance) throw new Error('This is not a supported preview file.');
   const source = data.source === undefined ? undefined : readPreviewSource(data.source);
   if (data.source !== undefined && !source) throw new Error('The preview has an invalid config source.');
@@ -24,13 +41,19 @@ export function readSnapshot(raw: string): Snapshot {
   return { version: 1, appearance, source, workspaceRules, greeter, waybar };
 }
 
+export function makeRemoteLink(base: string, shareHash: string): string {
+  const url = new URL(base);
+  url.hash = shareHash;
+  return url.href;
+}
+
 export async function makeLink(base: string, snapshot: Snapshot): Promise<string> {
-  const stream = new Blob([JSON.stringify(snapshot)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const payload = { ...snapshot, appearance: compactAppearance(snapshot.appearance) };
+  const stream = new Blob([JSON.stringify(payload)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   if (bytes.length * 4 / 3 > maxFragment) return '';
-  const fragment = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const url = new URL(base);
-  url.hash = prefix + fragment;
+  url.hash = prefix + encodeBase64Url(bytes);
   return url.href;
 }
 
@@ -40,8 +63,9 @@ export async function fromHash(hash: string): Promise<Snapshot | undefined> {
   if (fragment.length > maxFragment || !/^[A-Za-z0-9_-]+$/.test(fragment)) {
     throw new Error('This preview link is invalid.');
   }
-  const bytes = Uint8Array.from(atob(fragment.replaceAll('-', '+').replaceAll('_', '/')), (char) => char.charCodeAt(0));
-  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  const padded = fragment.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - fragment.length % 4) % 4);
+  const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
   let total = 0;
   const decoder = new TextDecoder();
   let text = '';

@@ -1,20 +1,27 @@
-import { appearanceLua, options, record, sample, setOption, type AppearanceKey } from './appearance';
-import { configBytes, inspectSource, maxConfigBytes, moduleAliases, readPreviewSource, type ConfigSource } from './config';
-import { fromHash, makeLink, readSnapshot, downloadSnapshot, maxPreviewBytes, type Snapshot } from './share';
-import { canStartNative, checkGreeter, monitorLua, openNative, type BootStep } from './native';
-import { readGreeterSource, type GreeterSource } from './greeter-config';
-import type { HardwareAction, HardwareBindings } from './hardware';
-import { wireEditor } from './editor';
-import { wireFullscreen } from './fullscreen';
-import { wireBindsPanel } from './binds-panel';
+import { appearanceLua, formatOptionValue, options, sample, setOption, type AppearanceKey } from './appearance';
 import { canonicalBindCombo, lockPreviewKeyboard, unlockPreviewKeyboard } from './bind-keys';
-import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
-import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeLaunchMode, readNativeOutput, type HardwareControl, type HardwareState, type NativeLaunchMode, type NativeOutput } from './native-settings';
-import { isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRulesLua, type Workspace, type WorkspaceRule } from './workspaces';
-import { companionFile, lockConfig, paperConfig } from './companion-config';
+import { wireBindsPanel } from './binds-panel';
+import { ensureCrossOriginIsolation } from './coi';
+import { lockConfig, paperConfig } from './companion-config';
+import { configBytes, inspectSource, maxConfigBytes, moduleAliases, readPreviewSource, type ConfigSource, type ModuleAlias } from './config';
+import { wireEditor } from './editor';
 import { examples } from './examples';
-import { readStatusBar, statusBarIds, statusBars, type StatusBarId } from './status-bars';
-import { compileWaybar, maxWaybarBytes, maxWaybarFontBytes, readWaybarSource, waybarFileKind, type WaybarPreview, type WaybarSource } from './waybar-config';
+import { wireFullscreen } from './fullscreen';
+import { type GreeterSource } from './greeter-config';
+import { wireGreeterPanel } from './greeter-panel';
+import type { HardwareAction, HardwareBindings } from './hardware';
+import { canStartNative, checkGreeter, monitorLua, openNative, prewarmRuntime, type BootStep } from './native';
+import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeOutput, type HardwareControl, type HardwareState, type NativeOutput } from './native-settings';
+import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
+import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, type RemoteRef } from './remote-import';
+import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, readSnapshot, type Snapshot } from './share';
+import { waybarAsset, waybarDefaults } from './status-bars';
+import { readStorage, readStorageJson, removeStorage, writeStorage } from './storage';
+import { compileWaybar, maxWaybarBytes, maxWaybarFiles, maxWaybarFontBytes, readWaybarSource, waybarFileKind, type WaybarPreview, type WaybarSource } from './waybar-config';
+import { isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRulesLua, type Workspace, type WorkspaceLayout, type WorkspaceRule } from './workspaces';
+
+const coiReloading = ensureCrossOriginIsolation();
+if (window.crossOriginIsolated) prewarmRuntime();
 
 function element<T extends HTMLElement>(id: string): T {
   const item = document.getElementById(id);
@@ -26,8 +33,11 @@ const controls = element('controls');
 const stage = element('stage');
 const nativeDesktop = element('native-desktop');
 const nativeViewport = element('native-viewport');
-const zoomButton = element<HTMLButtonElement>('stage-zoom');
+const zoomControl = element('stage-zoom');
+const zoomButtons = Array.from(zoomControl.querySelectorAll<HTMLButtonElement>('button[data-zoom]'));
 const fullscreenButton = element<HTMLButtonElement>('stage-fullscreen');
+const stageActions = element('stage-actions');
+const toggleStageControls = element<HTMLButtonElement>('toggle-stage-controls');
 const nativeDim = element('native-dim');
 const nativeOsd = element('native-osd');
 const outputForm = element<HTMLFormElement>('native-output');
@@ -35,7 +45,6 @@ const outputWidth = element<HTMLInputElement>('output-width');
 const outputHeight = element<HTMLInputElement>('output-height');
 const outputScale = element<HTMLSelectElement>('output-scale');
 const fitOutput = element<HTMLButtonElement>('fit-output');
-const launchMode = element<HTMLSelectElement>('launch-mode');
 const resizePreview = element<HTMLButtonElement>('resize-preview');
 const displayButton = element<HTMLButtonElement>('display-button');
 const displayPopover = element('display-popover');
@@ -67,41 +76,67 @@ const applySourceButton = element<HTMLButtonElement>('apply-source');
 const revertSourceButton = element<HTMLButtonElement>('revert-source');
 const sourceExample = element<HTMLSelectElement>('source-example');
 const loadExample = element<HTMLButtonElement>('load-example');
+const remoteImportForm = element<HTMLFormElement>('remote-import');
+const remoteUrl = element<HTMLInputElement>('remote-url');
+const loadRemoteButton = element<HTMLButtonElement>('load-remote');
 const lockLoading = element('lock-loading');
-const greeterAtBoot = element<HTMLInputElement>('greeter-at-boot');
+const stageBusyText = element('stage-busy-text');
+const docButton = element<HTMLButtonElement>('doc-button');
+const stageKeysSlot = element('stage-keys-slot');
+const stageTerminalSlot = element('stage-terminal');
+const stageZoomSlot = element('stage-zoom-slot');
+const stageFullscreenSlot = element('stage-fullscreen-slot');
+const fullscreenKeysSlot = element('fullscreen-keys-slot');
+const dockKeysSlot = element('dock-keys');
+const dockTerminalSlot = element('dock-terminal');
+const dockHardwareSlot = element('dock-hardware');
+const phoneHardwareSlot = element('phone-hardware');
+const phoneHardwareGroup = element('phone-hardware-group');
+const keyPaletteToggle = element<HTMLButtonElement>('key-palette-toggle');
 const barSelect = element<HTMLSelectElement>('status-bar');
 const barLoading = element('status-bar-loading');
-const greeterTab = element<HTMLButtonElement>('greeter-tab');
-const greeterText = element<HTMLTextAreaElement>('greeter-source');
-const greeterCommand = element<HTMLInputElement>('greeter-command');
-const greeterFile = element<HTMLInputElement>('greeter-toml-file');
-const greeterStatus = element('greeter-status');
-const greeterApply = element<HTMLButtonElement>('apply-greeter');
-const greeterHint = element('greeter-dirty');
 const toast = element('toast');
 const toastMessage = element('toast-message');
+const stageSubmap = element('stage-submap');
+const stageSubmapLabel = element('stage-submap-label');
+const stageSubmapExit = element<HTMLButtonElement>('stage-submap-exit');
+const bindsSubmapBanner = element('binds-submap-banner');
+const bindsSubmapExit = element<HTMLButtonElement>('binds-submap-exit');
+const bindsPane = document.querySelector<HTMLElement>('#binds-panel .binds-pane')!;
+const appbar = document.querySelector<HTMLElement>('.appbar')!;
+const stageBar = document.querySelector<HTMLElement>('.stage-bar')!;
+const workspace = document.querySelector<HTMLElement>('.workspace')!;
 const importButton = element<HTMLButtonElement>('import');
 const file = element<HTMLInputElement>('file');
 const newWindow = element<HTMLButtonElement>('new-window');
 const dialog = element<HTMLDialogElement>('share-dialog');
+const shareSummary = element('share-summary');
+const includeLabel = element('include-label');
 const includeSource = element<HTMLInputElement>('include-source');
 const shareNote = element('share-note');
 const shareLink = element<HTMLTextAreaElement>('share-link');
 const shareStatus = element('share-status');
 const copy = element<HTMLButtonElement>('copy');
 const reset = element<HTMLButtonElement>('reset');
-const stopButtons = [element<HTMLButtonElement>('stop-session'), element<HTMLButtonElement>('phone-stop')];
+const stopButton = element<HTMLButtonElement>('stop-session');
+const restartButtons = [element<HTMLButtonElement>('restart-session'), element<HTMLButtonElement>('session-restart')];
+const sessionStartButton = element<HTMLButtonElement>('session-start');
+const sessionResolution = element('session-resolution');
+const resetDefaultsButton = element<HTMLButtonElement>('reset-defaults');
 const sceneButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-scene]'));
 const presets = Array.from(displayPopover.querySelectorAll<HTMLButtonElement>('button[data-width][data-height]'));
-const refreshSource = wireEditor(element('source-editor'), sourceText, () => sourceFile.value === '@greeter');
-const refreshGreeter = wireEditor(element('greeter-editor'), greeterText, true);
-const phone = matchMedia('(max-width: 900px)');
+const refreshSource = wireEditor(element('source-editor'), sourceText, false);
+const phone = matchMedia('(aspect-ratio <= 5/4), (width <= 640px)');
+const narrowStacked = matchMedia('(max-width: 720px)');
+const smallScreen = matchMedia('(max-width: 920px), (orientation: landscape) and (max-height: 540px) and (pointer: coarse)');
 const touchPrimary = matchMedia('(pointer: coarse)');
+const hoverCapable = matchMedia('(hover: hover)');
 
-type Tab = 'session' | 'appearance' | 'source' | 'binds' | 'greeter';
+type Tab = 'appearance' | 'source' | 'binds' | 'session' | 'greeter';
 type Scene = 'desktop' | 'lock' | 'greeter';
-const tabNames: Tab[] = ['session', 'appearance', 'source', 'binds', 'greeter'];
+const tabNames: Tab[] = ['appearance', 'source', 'binds', 'session', 'greeter'];
 let tab: Tab = 'appearance';
+let resetControlsScroll = false;
 let fullscreen = false;
 let focusBindsOnExit = false;
 let scene: Scene = 'desktop';
@@ -112,63 +147,37 @@ let bindings: HardwareBindings = {};
 let workspaces: Workspace[] = [];
 let activeWorkspace: Workspace | undefined;
 let workspaceRules: WorkspaceRule[] = [];
+
 const emptySource: ConfigSource = { format: 'lua', text: '' };
-const defaultWaybar: WaybarSource = { entry: 'config.jsonc', files: statusBars.waybar.files };
+const defaultWaybar: WaybarSource = { entry: 'config.jsonc', files: waybarDefaults.files };
 const noWaybarFonts = new Map<string, Uint8Array>();
 let waybarSource = structuredClone(defaultWaybar);
 let appliedWaybar: WaybarSource | undefined;
 let waybarFonts = noWaybarFonts;
 let appliedWaybarFonts = noWaybarFonts;
 let waybarPreview: WaybarPreview | undefined;
-
 let waybarStatus = '';
+let waybarDirty = false;
+
 let draft = structuredClone(emptySource);
 let appliedSource = structuredClone(emptySource);
 let appliedName = sourceName.textContent;
 let hyprlandStatus = '';
+let sourceDirty = false;
+
 const barStorageKey = 'hyprland-inspector.status-bar';
-let preferredBar: StatusBarId | undefined;
-try { preferredBar = readStatusBar(localStorage.getItem(barStorageKey)); } catch { /* Storage is optional. */ }
-for (const id of statusBarIds) {
-  if (readStatusBar(id)) barSelect.add(new Option(statusBars[id].label, id));
-}
-element('status-bar-settings').hidden = barSelect.options.length === 1;
+const hasWaybar = Boolean(waybarAsset());
+let waybarPreferred = hasWaybar && readStorage(barStorageKey) === 'waybar';
+if (hasWaybar) barSelect.add(new Option(waybarDefaults.label, 'waybar'));
+element('status-bar-settings').hidden = !hasWaybar;
 
-const greeterStorageKey = 'hyprland-inspector.greeter';
-const savedGreeter = loadGreeterSettings();
-let greeterEnabled = savedGreeter.enabled;
-let appliedGreeter = savedGreeter.source;
-let greeterSource = { ...appliedGreeter };
-
-function loadGreeterSettings() {
-  try {
-    const saved = record(JSON.parse(localStorage.getItem(greeterStorageKey) ?? 'null'));
-    return { enabled: saved?.enabled === true, source: readGreeterSource(saved?.source) ?? { toml: '', command: '' } };
-  } catch {
-    return { enabled: false, source: { toml: '', command: '' } };
-  }
-}
-
-function saveGreeterSettings() {
-  try {
-    localStorage.setItem(greeterStorageKey, JSON.stringify({ enabled: greeterEnabled, source: appliedGreeter }));
-  } catch {
-    say('Browser storage is unavailable. Greeter settings will reset when you reload.', true);
-  }
-}
-let greeterRunning = false;
-let greeterPending = false;
 const previewAvailable = canStartNative();
 let sessionStarting = previewAvailable;
 let sessionError = '';
-let greeterChecking = false;
-let greeterInvalid = false;
-let greeterErrorLine: string | undefined;
-let greeterRevision = 0;
-let greeterCheckTimer: ReturnType<typeof setTimeout> | undefined;
+let greeterRunning = false;
 const privateLink = location.hostname.endsWith('.ts.net') || location.hostname === '127.0.0.1';
 let native: Awaited<ReturnType<typeof openNative>> | undefined;
-const bindsPanel = wireBindsPanel(nativeDesktop, keys => native?.triggerBind(keys) ?? false, showBinds, clearPendingBinds);
+const bindsPanel = wireBindsPanel(nativeDesktop, keys => native?.triggerBind(keys) ?? false, showBinds, clearPendingBinds, jumpToBindSource, exitSubmap);
 let sourceReport: PreviewReport | undefined;
 let activeBinds: PreviewBind[] = [];
 let aliasTimer: ReturnType<typeof setTimeout> | undefined;
@@ -177,53 +186,25 @@ let keyboardRevision = 0;
 const pendingBinds = new Map<string, ReturnType<typeof setTimeout>>();
 let locked = false;
 let nativeActionPending = false;
+let remoteLoading = false;
+let remoteShareHash: string | undefined;
+let appliedHash = location.hash;
 let shareRevision = 0;
-let timer: ReturnType<typeof setTimeout> | undefined;
+let applyTimer: ReturnType<typeof setTimeout> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let osdTimer: ReturnType<typeof setTimeout> | undefined;
+let controlsIdleTimer: ReturnType<typeof setTimeout> | undefined;
+let jumpHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+let jumpedScrollTop = -1;
+
 const outputStorageKey = 'hyprland-inspector.output';
 const zoomStorageKey = 'hyprland-inspector.zoom';
-let actualSize = loadActualSize();
+const stageControlsStorageKey = 'hyprland-inspector.stage-controls';
 const defaultOutput: NativeOutput = { width: 1920, height: 1080, scale: 1 };
-let previewOutput = loadOutput();
-let preferredMode: NativeLaunchMode = 'start-hyprland';
-
-function loadOutput(): NativeOutput {
-  const fallback = phone.matches && touchPrimary.matches ? mobileNativeOutput : defaultOutput;
-  try {
-    return readNativeOutput(JSON.parse(localStorage.getItem(outputStorageKey) ?? 'null')) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function loadActualSize() {
-  try {
-    return sessionStorage.getItem(zoomStorageKey) === 'actual';
-  } catch {
-    return false;
-  }
-}
-
-function updateZoomButton() {
-  zoomButton.textContent = actualSize ? '100%' : 'Fit';
-  const label = actualSize ? 'Preview zoom, 100%. Switch to Fit.' : 'Preview zoom, Fit. Switch to 100%.';
-  zoomButton.setAttribute('aria-label', label);
-  zoomButton.title = label;
-}
-
-zoomButton.addEventListener('click', () => {
-  actualSize = !actualSize;
-  native?.setActualSize(actualSize);
-  updateZoomButton();
-  try {
-    sessionStorage.setItem(zoomStorageKey, actualSize ? 'actual' : 'fit');
-  } catch {
-    // The current tab still keeps the selected zoom.
-  }
-});
-
-const inputs = new Map<AppearanceKey, { input: HTMLInputElement; output?: HTMLOutputElement }>();
+let actualSize = readStorage(zoomStorageKey, sessionStorage) === 'actual';
+let stageControlsHidden = readStorage(stageControlsStorageKey, sessionStorage) === 'hidden';
+let previewOutput = readNativeOutput(readStorageJson(outputStorageKey))
+  ?? (smallScreen.matches && touchPrimary.matches ? mobileNativeOutput : defaultOutput);
 
 function say(message: string, error = false) {
   if (message && !error && !toast.hidden && toast.dataset.error === 'true') return;
@@ -243,7 +224,123 @@ function report(error: unknown) {
   say(messageOf(error), true);
 }
 
+function setStageBusy(message: string) {
+  if (message) stageBusyText.textContent = message;
+  lockLoading.hidden = !message;
+}
+
+function isBusy() {
+  return sessionStarting || nativeActionPending || greeterPanel.pending || remoteLoading;
+}
+
+function clearRemoteLink() {
+  if (!remoteShareHash) return;
+  remoteShareHash = undefined;
+  if (parseRemoteHash(location.hash)) {
+    history.replaceState(null, '', location.pathname + location.search);
+    appliedHash = '';
+  }
+  syncRemoteButton();
+}
+
+function syncRemoteButton() {
+  if (remoteLoading) {
+    loadRemoteButton.textContent = 'Loading…';
+    return;
+  }
+  const parsed = parseRemoteInput(remoteUrl.value);
+  const sameRemote = Boolean(remoteShareHash && parsed && formatRemoteHash(parsed) === remoteShareHash);
+  loadRemoteButton.textContent = sameRemote ? 'Reload' : 'Load';
+}
+
+const greeterPanel = wireGreeterPanel({
+  previewAvailable,
+  isBusy,
+  onDraftChange: () => {
+    syncGreeterScene();
+    updateDrafts();
+    renderSession();
+  },
+  onToggleEnabled: async enabled => {
+    if (enabled && native) await enterScene('greeter');
+    else if (!enabled && scene === 'greeter') await enterScene('desktop');
+  },
+  onApply: async source => {
+    clearRemoteLink();
+    const desktop = native;
+    if (desktop) {
+      if (locked) await enterScene('desktop');
+      await desktop.greeter(source);
+      greeterRunning = true;
+      scene = 'greeter';
+    } else {
+      await checkGreeter(source);
+    }
+  },
+  say,
+  messageOf,
+});
+
+function updateZoomButton() {
+  for (const button of zoomButtons) {
+    const active = (button.dataset.zoom === 'actual') === actualSize;
+    button.setAttribute('aria-pressed', String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+}
+
+for (const button of zoomButtons) {
+  button.addEventListener('click', () => {
+    const next = button.dataset.zoom === 'actual';
+    if (next === actualSize) return;
+    actualSize = next;
+    native?.setActualSize(actualSize);
+    updateZoomButton();
+    writeStorage(zoomStorageKey, actualSize ? 'actual' : 'fit', sessionStorage);
+  });
+}
+zoomControl.addEventListener('keydown', event => {
+  navigateButtons(event, zoomButtons, button => button.click());
+});
+
+function wakeFullscreenControls() {
+  clearTimeout(controlsIdleTimer);
+  stage.removeAttribute('data-idle');
+  if (fullscreen && stageControlsHidden) {
+    controlsIdleTimer = setTimeout(() => {
+      const hovered = hoverCapable.matches && toggleStageControls.matches(':hover');
+      if (fullscreen && stageControlsHidden && !hovered) stage.setAttribute('data-idle', '');
+    }, 2000);
+  }
+}
+
+function syncStageControls() {
+  stage.toggleAttribute('data-controls-hidden', stageControlsHidden);
+  toggleStageControls.setAttribute('aria-pressed', String(stageControlsHidden));
+  const label = stageControlsHidden ? 'Show fullscreen controls' : 'Hide fullscreen controls';
+  toggleStageControls.setAttribute('aria-label', label);
+  toggleStageControls.title = label;
+  toggleStageControls.querySelector('use')?.setAttribute('href', stageControlsHidden ? '#icon-eye-off' : '#icon-eye');
+  wakeFullscreenControls();
+}
+
+toggleStageControls.addEventListener('click', () => {
+  stageControlsHidden = !stageControlsHidden;
+  writeStorage(stageControlsStorageKey, stageControlsHidden ? 'hidden' : 'shown', sessionStorage);
+  syncStageControls();
+});
+stage.addEventListener('pointermove', wakeFullscreenControls);
+stage.addEventListener('pointerdown', wakeFullscreenControls);
+toggleStageControls.addEventListener('focus', wakeFullscreenControls);
+
+docButton.addEventListener('click', () => setView('source'));
+
+const inputs = new Map<AppearanceKey, { input: HTMLInputElement | HTMLSelectElement; output?: HTMLOutputElement }>();
+const strategyGroups = new Map<WorkspaceLayout, HTMLElement>();
+let layoutWorkspaceNote: HTMLParagraphElement | undefined;
+
 function setView(view: Tab) {
+  const changed = tab !== view;
   tab = view;
   for (const name of tabNames) {
     const button = element<HTMLButtonElement>(`${name}-tab`);
@@ -251,6 +348,14 @@ function setView(view: Tab) {
     button.tabIndex = name === view ? 0 : -1;
     element(`${name}-panel`).hidden = name !== view;
   }
+  if (view === 'appearance' && resetControlsScroll) {
+    resetControlsScroll = false;
+    controls.scrollTop = 0;
+  }
+  if (changed && phone.matches && !fullscreen && window.scrollY > 0) {
+    window.scrollTo(0, Math.min(window.scrollY, appbar.offsetHeight));
+  }
+  syncStageSubmap();
 }
 
 function focusBindsTab() {
@@ -289,99 +394,232 @@ element('inspector-tabs').addEventListener('keydown', event => {
   navigateButtons(event, tabs, button => button.click());
 });
 
+function buildControl(key: AppearanceKey) {
+  const option = options[key];
+  const label = document.createElement('label');
+  label.className = 'control';
+  label.title = option.path;
+  const name = document.createElement('span');
+  name.textContent = option.label;
+  let input: HTMLInputElement | HTMLSelectElement;
+  let output: HTMLOutputElement | undefined;
+  if (option.kind === 'select') {
+    const select = document.createElement('select');
+    select.id = `option-${key}`;
+    for (const choice of option.choices) select.add(new Option(choice.label, String(choice.value)));
+    select.addEventListener('change', () => {
+      clearRemoteLink();
+      setOption(appearance, key, select.value);
+      update();
+    });
+    input = select;
+    label.append(name, select);
+  } else {
+    const field = document.createElement('input');
+    field.id = `option-${key}`;
+    field.type = option.kind === 'range' ? 'range' : option.kind === 'boolean' ? 'checkbox' : 'color';
+    if (option.kind === 'range') {
+      field.min = String(option.min);
+      field.max = String(option.max);
+      field.step = String(option.step);
+      output = document.createElement('output');
+      output.htmlFor = field.id;
+      output.setAttribute('aria-hidden', 'true');
+      label.append(name, field, output);
+    } else if (option.kind === 'color') {
+      const wrap = document.createElement('span');
+      wrap.className = 'color-value';
+      output = document.createElement('output');
+      output.className = 'mono';
+      output.htmlFor = field.id;
+      output.setAttribute('aria-hidden', 'true');
+      wrap.append(output, field);
+      label.append(name, wrap);
+    } else {
+      label.append(name, field);
+    }
+    field.addEventListener('input', () => {
+      clearRemoteLink();
+      setOption(appearance, key, field.type === 'checkbox' ? field.checked : field.value);
+      update();
+    });
+    input = field;
+  }
+  inputs.set(key, { input, output });
+  return label;
+}
+
+const layoutStrategyFields: Record<WorkspaceLayout, AppearanceKey[]> = {
+  dwindle: ['dwindleSplitRatio', 'dwindleForceSplit', 'dwindlePreserveSplit', 'dwindleSmartSplit', 'dwindleSplitWidthMultiplier'],
+  master: ['masterMfact', 'masterOrientation', 'masterNewStatus', 'masterNewOnTop'],
+  scrolling: ['scrollingColumnWidth', 'scrollingDirection', 'scrollingFocusFitMethod', 'scrollingFullscreenOnOneColumn', 'scrollingWrapFocus'],
+  monocle: [],
+};
+
+function activeTilingLayout(): WorkspaceLayout {
+  if (activeWorkspace && isWorkspaceLayout(activeWorkspace.layout)) return activeWorkspace.layout;
+  return appearance.layout;
+}
+
+function syncTilingStrategy() {
+  const active = activeTilingLayout();
+  for (const [layout, group] of strategyGroups) group.hidden = layout !== active;
+  if (layoutWorkspaceNote) {
+    const overridden = Boolean(activeWorkspace && isWorkspaceLayout(activeWorkspace.layout) && activeWorkspace.layout !== appearance.layout);
+    layoutWorkspaceNote.hidden = !overridden;
+    if (overridden && activeWorkspace) {
+      const wsLabel = activeWorkspace.name === activeWorkspace.selector ? `Workspace ${activeWorkspace.selector}` : activeWorkspace.name;
+      layoutWorkspaceNote.textContent = `${wsLabel} overrides layout with ${workspaceLayouts[active]}.`;
+    }
+  }
+}
+
 for (const [title, members] of [
-  ['Transparency', ['activeOpacity', 'inactiveOpacity', 'blur', 'blurSize', 'blurPasses']],
-  ['Window frame', ['rounding', 'borderSize', 'activeBorder', 'inactiveBorder']],
-  ['Layout', ['innerGap', 'outerGap']],
+  ['Tiling', ['layout', 'innerGap', 'outerGap']],
+  ['Window frame', ['rounding', 'roundingPower', 'borderSize', 'activeBorder', 'inactiveBorder']],
+  ['Transparency and blur', ['activeOpacity', 'inactiveOpacity', 'dimInactive', 'dimStrength', 'blur', 'blurSize', 'blurPasses', 'blurVibrancy']],
+  ['Shadows', ['shadow', 'shadowRange', 'shadowRenderPower', 'shadowSharp', 'shadowColor']],
+  ['Behavior and motion', ['animations', 'animateManualResizes', 'resizeOnBorder', 'snapFloating', 'followMouse']],
 ] satisfies [string, AppearanceKey[]][]) {
   const section = document.createElement('section');
   section.className = 'control-section';
   const heading = document.createElement('h3');
   heading.textContent = title;
   section.append(heading);
-  for (const key of members) {
-    const option = options[key];
-    const label = document.createElement('label');
-    label.className = 'control';
-    label.title = option.path;
-    const name = document.createElement('span');
-    name.textContent = option.label;
-    const input = document.createElement('input');
-    input.id = `option-${key}`;
-    input.type = 'min' in option ? 'range' : typeof option.initial === 'boolean' ? 'checkbox' : 'color';
-    label.append(name, input);
-    let output;
-    if ('min' in option) {
-      input.min = String(option.min);
-      input.max = String(option.max);
-      input.step = String(option.step);
-      output = document.createElement('output');
-      output.htmlFor = input.id;
-      output.setAttribute('aria-hidden', 'true');
-      label.append(output);
+  for (const key of members) section.append(buildControl(key));
+  if (title === 'Tiling') {
+    layoutWorkspaceNote = document.createElement('p');
+    layoutWorkspaceNote.className = 'note';
+    layoutWorkspaceNote.hidden = true;
+    section.append(layoutWorkspaceNote);
+    for (const layout of Object.keys(layoutStrategyFields) as WorkspaceLayout[]) {
+      const group = document.createElement('div');
+      group.className = 'strategy-group';
+      group.dataset.layoutGroup = layout;
+      const fields = layoutStrategyFields[layout];
+      if (fields.length) {
+        for (const key of fields) group.append(buildControl(key));
+      } else {
+        const note = document.createElement('p');
+        note.className = 'note';
+        note.textContent = 'Monocle fills the workspace with one window at a time. Open multiple terminals and cycle with layoutmsg cyclenext or cycleprev.';
+        group.append(note);
+      }
+      strategyGroups.set(layout, group);
+      section.append(group);
     }
-    inputs.set(key, { input, output });
-    input.addEventListener('input', () => {
-      setOption(appearance, key, input.type === 'checkbox' ? input.checked : input.value);
-      update();
-    });
-    section.append(label);
   }
   controls.append(section);
+}
+
+function isAppearanceBaseline() {
+  for (const key of Object.keys(sample) as AppearanceKey[]) {
+    if (appearance[key] !== baseline[key]) return false;
+  }
+  return true;
+}
+
+function disableWithFocus(button: HTMLButtonElement, disabled: boolean, fallback: HTMLElement) {
+  if (disabled && document.activeElement === button) fallback.focus({ preventScroll: true });
+  button.disabled = disabled;
+}
+
+function hasUnappliedEdits(includeGreeter = true) {
+  return sourceDirty || waybarDirty || (includeGreeter && greeterPanel.isDirty());
+}
+
+function jumpToBindSource(location: PreviewLocation) {
+  setView('source');
+  jumpToSource(location);
+}
+
+function isSubmapBannerVisible() {
+  if (tab !== 'binds' || fullscreen || bindsSubmapBanner.hidden) return false;
+  const rect = bindsSubmapBanner.getBoundingClientRect();
+  if (rect.height <= 0) return false;
+  if (phone.matches) {
+    const stickyBottom = Math.max(0, stageColumn.getBoundingClientRect().bottom);
+    return rect.bottom > stickyBottom + 4 && rect.top < window.innerHeight;
+  }
+  const paneRect = bindsPane.getBoundingClientRect();
+  return rect.bottom > paneRect.top + 4 && rect.top < paneRect.bottom;
+}
+
+function syncStageSubmap() {
+  const active = native ? bindsPanel.activeSubmap : '';
+  const show = Boolean(active) && !isSubmapBannerVisible();
+  stageSubmap.hidden = !show;
+  if (show) stageSubmapLabel.textContent = `Submap: ${active}`;
+}
+
+function exitSubmap() {
+  const desktop = native;
+  if (!desktop) return;
+  const restoreFocus = document.activeElement === stageSubmapExit
+    || document.activeElement === bindsSubmapExit
+    || stageSubmap.contains(document.activeElement)
+    || bindsSubmapBanner.contains(document.activeElement);
+  void desktop.resetSubmap().then(() => {
+    bindsPanel.setActiveSubmap('');
+    syncStageSubmap();
+    if (restoreFocus || document.activeElement === document.body) {
+      if (fullscreen) {
+        const target = nativeDesktop.querySelector<HTMLElement>('canvas') ?? fullscreenButton;
+        target.focus({ preventScroll: true });
+      } else {
+        element(`${tab}-tab`).focus({ preventScroll: true });
+      }
+    }
+    say('Exited submap');
+  }, report);
+}
+stageSubmapExit.addEventListener('click', exitSubmap);
+window.addEventListener('scroll', () => { if (bindsPanel.activeSubmap) syncStageSubmap(); }, { passive: true });
+bindsPane.addEventListener('scroll', () => { if (bindsPanel.activeSubmap) syncStageSubmap(); }, { passive: true });
+
+function isControlDisabled(key: AppearanceKey) {
+  if (key === 'blurSize' || key === 'blurPasses' || key === 'blurVibrancy') return !appearance.blur;
+  if (key === 'dimStrength') return !appearance.dimInactive;
+  if (key === 'shadowRange' || key === 'shadowRenderPower' || key === 'shadowSharp' || key === 'shadowColor') return !appearance.shadow;
+  if (key === 'animateManualResizes') return !appearance.animations;
+  return false;
 }
 
 function update(publishNative = true) {
   for (const [key, { input, output }] of inputs) {
     const value = appearance[key];
-    if (typeof value === 'boolean') input.checked = value;
+    if (input instanceof HTMLInputElement && typeof value === 'boolean') input.checked = value;
     else input.value = String(value);
-    if (input.type === 'range') paintSlider(input);
-    if (output) output.value = key === 'activeOpacity' || key === 'inactiveOpacity' ? `${Math.round(Number(value) * 100)}%` : String(value);
-    input.disabled = (key === 'blurSize' || key === 'blurPasses') && !appearance.blur;
+    if (input instanceof HTMLInputElement && input.type === 'range') paintSlider(input);
+    if (output) output.value = formatOptionValue(key, value);
+    input.disabled = isControlDisabled(key);
   }
+  syncTilingStrategy();
+  disableWithFocus(reset, sessionStarting || remoteLoading || isAppearanceBaseline(), element('appearance-tab'));
   syncSourceText();
   if (publishNative) appearanceOverridden = true;
-  clearTimeout(timer);
+  clearTimeout(applyTimer);
   const desktop = native;
   if (desktop && publishNative) {
-    timer = setTimeout(() => {
+    applyTimer = setTimeout(() => {
       void desktop.apply({ ...appearance }, bindings).catch((error: unknown) => { if (native === desktop) report(error); });
-    }, 150);
+    }, 24);
   }
-}
-
-function isSourceDirty() {
-  return JSON.stringify(draft) !== JSON.stringify(appliedSource);
-}
-
-function isGreeterDirty() {
-  return greeterSource.toml !== appliedGreeter.toml || greeterSource.command !== appliedGreeter.command;
 }
 
 function updateDrafts() {
-  const sourceDirty = isSourceDirty();
-  const greeterDirty = isGreeterDirty();
-  const waybarDirty = JSON.stringify(waybarSource) !== JSON.stringify(appliedWaybar ?? defaultWaybar) || waybarFonts !== appliedWaybarFonts;
+  const busy = isBusy();
+  const greeterDirty = greeterPanel.isDirty();
   element('dirty-doc').hidden = !sourceDirty && !greeterDirty && !waybarDirty;
-  const greeterFile = greeterField();
-  const dirty = greeterFile ? greeterDirty : waybarFilename() ? waybarDirty : sourceDirty;
-  element('source-dot').hidden = !sourceDirty && !greeterDirty && !waybarDirty;
+  const isWaybar = Boolean(waybarFilename());
+  const dirty = isWaybar ? waybarDirty : sourceDirty;
+  element('source-dot').hidden = !sourceDirty && !waybarDirty;
   element('source-dirty').hidden = sourceFile.value === '@preview' || !dirty;
-  element('greeter-dot').hidden = !greeterDirty;
-  greeterHint.hidden = !greeterDirty && !greeterInvalid;
-  const lineHint = greeterInvalid && greeterErrorLine ? 'Fix line ' + greeterErrorLine : '';
-  greeterHint.textContent = lineHint || (greeterInvalid ? 'Fix the greeter configuration to apply' : 'Unapplied edits');
-  greeterHint.title = lineHint ? lineHint + ' to apply' : greeterHint.textContent;
-  revertSourceButton.disabled = !dirty || nativeActionPending || greeterPending;
-  element<HTMLButtonElement>('revert-greeter').disabled = !greeterDirty || greeterPending;
+  disableWithFocus(revertSourceButton, !dirty || busy, sourceText);
+  disableWithFocus(applySourceButton, !dirty || busy || (isWaybar && !hasWaybar), sourceText);
   const modules = draft.modules?.length ?? 0;
-  element('source-modules').textContent = modules ? 'and ' + modules + (modules === 1 ? ' module' : ' modules') : '';
+  element('source-modules').textContent = modules ? `· +${modules} ${modules === 1 ? 'module' : 'modules'}` : '';
   element('source-modules').hidden = modules === 0;
-}
-
-function greeterField() {
-  if (sourceFile.value === '@greeter') return 'toml';
-  if (sourceFile.value === '@greeter-command') return 'command';
 }
 
 function waybarFilename() {
@@ -412,12 +650,11 @@ function previewSettingsText() {
 
 function syncSourceText(force = false) {
   if (!sourceFile.value) return;
-  const field = greeterField();
   const selected = selectedSourceFile();
   const waybar = waybarFilename();
   const text = waybar ? waybarSource.files[waybar] ?? ''
-    : field ? greeterSource[field] : sourceFile.value === '@preview' ? previewSettingsText()
-    : selected === draft && !draft.name && !draft.text && !isSourceDirty() && draft.format === 'lua' ? appearanceLua(appearance)
+    : sourceFile.value === '@preview' ? previewSettingsText()
+    : selected === draft && !draft.name && !draft.text && !sourceDirty && draft.format === 'lua' ? appearanceLua(appearance)
       : selected?.text ?? (sourceFile.value === 'hyprlock.conf' ? lockConfig : paperConfig);
   if (sourceText.value !== text) sourceText.value = text;
   else if (!force) return;
@@ -439,7 +676,6 @@ function showSourceFiles(selection = '@main') {
     const files = (draft.companions ?? []).filter(({ name }) => new RegExp('^' + tool + '[-.]', 'i').test(name));
     group(label, files.length ? files.map(({ name }) => new Option(name)) : [new Option(tool + '.conf')]);
   }
-  group('Tuigreet', [new Option('tuigreet.toml', '@greeter'), new Option('Tuigreet command', '@greeter-command')]);
   group('Waybar', [waybarSource.entry, ...Object.keys(waybarSource.files).filter(name => name !== waybarSource.entry)]
     .map(name => new Option(name + (name === waybarSource.entry ? ' (main)' : name === waybarSource.style ? ' (stylesheet)' : ''), '@waybar:' + name)));
   if (other.length) group('Other files', other.map(file => new Option(file.name)));
@@ -447,10 +683,10 @@ function showSourceFiles(selection = '@main') {
   showSelectedSource();
 }
 
-function renderAliases() {
+function renderAliases(known?: readonly ModuleAlias[]) {
   const aliases = element('source-aliases');
   aliases.replaceChildren();
-  for (const { name, candidates, selected } of moduleAliases(draft)) {
+  for (const { name, candidates, selected } of known ?? moduleAliases(draft)) {
     if (!candidates.length) continue;
     const label = document.createElement('label');
     label.className = 'field alias-field';
@@ -462,6 +698,7 @@ function renderAliases() {
     select.addEventListener('change', () => {
       if (!select.value) return;
       draft.aliases = { ...draft.aliases, [name]: select.value };
+      sourceDirty = true;
       updateDrafts();
     });
     const alias = document.createElement('span');
@@ -472,8 +709,9 @@ function renderAliases() {
   }
 }
 
-function showSource(source: ConfigSource | undefined, name: string) {
+function showSource(source: ConfigSource | undefined, name: string, dirty = false) {
   draft = structuredClone(source ?? emptySource);
+  sourceDirty = dirty;
   sourceName.textContent = name;
   setHyprlandStatus('');
   sourceFormat.value = draft.format;
@@ -492,28 +730,45 @@ function loadAppearance(loaded: typeof appearance, publishNative = true) {
 function rememberSource(name: string) {
   appliedName = name;
   appliedSource = structuredClone(draft);
+  sourceDirty = false;
   updateDrafts();
 }
 
-async function load(loaded: typeof appearance, name: string, source?: ConfigSource, rules: WorkspaceRule[] = [], greeter?: GreeterSource, waybar?: WaybarSource) {
+async function load(
+  loaded: typeof appearance,
+  name: string,
+  source?: ConfigSource,
+  rules: WorkspaceRule[] = [],
+  greeter?: GreeterSource,
+  waybar?: WaybarSource,
+  overrideAppearance = true,
+) {
   const nextBindings = source ? inspectSource(source).hardware : {};
-  await reloadNativeSource(source, loaded, nextBindings, rules, true);
-  appearanceOverridden = true;
+  await reloadNativeSource(source, loaded, nextBindings, rules, overrideAppearance);
+  appearanceOverridden = overrideAppearance;
   showWorkspaceConfig(rules);
   showSource(source, name);
   if (sourceReport) showSourceErrors(sourceReport);
   rememberSource(name);
   bindings = nextBindings;
   loadAppearance(loaded, false);
+  if (tab === 'appearance') controls.scrollTop = 0;
+  else resetControlsScroll = true;
   if (waybar) {
     await applyWaybar(waybar, noWaybarFonts);
     showSourceFiles();
+  } else if (appliedWaybar) {
+    waybarSource = structuredClone(defaultWaybar);
+    appliedWaybar = undefined;
+    waybarPreview = undefined;
+    waybarFonts = appliedWaybarFonts = noWaybarFonts;
+    waybarDirty = false;
+    waybarStatus = '';
+    if (native && waybarPreferred) await chooseWaybar(false);
+    else waybarPreferred = false;
+    showSourceFiles();
   }
-  if (greeter) {
-    appliedGreeter = greeter;
-    saveGreeterSettings();
-    revertGreeter(false);
-  }
+  if (greeter) greeterPanel.loadApplied(greeter);
 }
 
 function checkConfigSize(source: ConfigSource) {
@@ -526,20 +781,118 @@ function sourceDraft(): ConfigSource | undefined {
   return draft;
 }
 
-async function reloadNativeSource(source: ConfigSource | undefined, values: typeof appearance, nextBindings: HardwareBindings, rules: WorkspaceRule[], overrideAppearance: boolean) {
+async function reloadNativeSource(
+  source: ConfigSource | undefined,
+  values: typeof appearance,
+  nextBindings: HardwareBindings,
+  rules: WorkspaceRule[],
+  overrideAppearance: boolean,
+  busyLabel = 'Applying config…',
+) {
   const desktop = native;
   if (!desktop) return;
-  if (nativeActionPending || greeterPending) throw new Error('Wait for the preview to finish its current action.');
-  clearTimeout(timer);
+  if (nativeActionPending || greeterPanel.pending) throw new Error('Wait for the preview to finish its current action.');
+  clearTimeout(applyTimer);
   nativeActionPending = true;
   updateNativeActions();
+  setStageBusy(busyLabel);
   try {
     await enterScene('desktop');
     showPreviewReport(undefined);
     await desktop.applySource(source, { ...values }, nextBindings, rules, overrideAppearance);
     showHardware(initialHardware);
   } finally {
+    setStageBusy('');
     nativeActionPending = false;
+    renderSession();
+  }
+}
+
+async function restartHyprland() {
+  const desktop = native;
+  if (!desktop) return;
+  if (nativeActionPending || greeterPanel.pending) throw new Error('Wait for the preview to finish its current action.');
+  const hasApplied = Boolean(appliedSource.text.trim() || appliedSource.modules?.length || appliedSource.companions?.length);
+  clearTimeout(applyTimer);
+  nativeActionPending = true;
+  updateNativeActions();
+  setStageBusy('Restarting Hyprland…');
+  try {
+    await enterScene('desktop');
+    showPreviewReport(undefined);
+    await desktop.applySource(hasApplied ? appliedSource : undefined, { ...appearance }, bindings, workspaceRules, appearanceOverridden);
+    showHardware(initialHardware);
+    if (greeterPanel.enabled) await enterScene('greeter');
+    say('Hyprland restarted');
+  } finally {
+    setStageBusy('');
+    nativeActionPending = false;
+    syncGreeterScene();
+    renderSession();
+  }
+}
+
+async function resetToDefaults() {
+  if (isBusy()) return;
+  if (!window.confirm('Reset the preview and restore built-in defaults? Unapplied edits, display settings, status bar, and greeter configuration will be cleared.')) return;
+  clearTimeout(applyTimer);
+  nativeActionPending = true;
+  updateNativeActions();
+  setStageBusy('Restoring defaults…');
+  try {
+    remoteShareHash = undefined;
+    remoteUrl.value = '';
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    appliedHash = '';
+    removeStorage(barStorageKey);
+    removeStorage(outputStorageKey);
+    removeStorage(zoomStorageKey, sessionStorage);
+    removeStorage(stageControlsStorageKey, sessionStorage);
+    actualSize = false;
+    native?.setActualSize(false);
+    updateZoomButton();
+    stageControlsHidden = false;
+    syncStageControls();
+    greeterPanel.reset();
+    waybarSource = structuredClone(defaultWaybar);
+    appliedWaybar = undefined;
+    waybarPreview = undefined;
+    waybarFonts = appliedWaybarFonts = noWaybarFonts;
+    waybarDirty = false;
+    waybarStatus = '';
+    element('waybar-notice-list').replaceChildren();
+    element('waybar-notice-count').textContent = '';
+    if (native && waybarPreferred) await chooseWaybar(false);
+    waybarPreferred = false;
+    const targetOutput = smallScreen.matches && touchPrimary.matches ? mobileNativeOutput : defaultOutput;
+    if (native) {
+      await enterScene('desktop');
+      if (previewOutput.width !== targetOutput.width || previewOutput.height !== targetOutput.height || previewOutput.scale !== targetOutput.scale) {
+        await native.resize(targetOutput);
+      }
+      previewOutput = targetOutput;
+      showOutput(targetOutput);
+      showPreviewReport(undefined);
+      await native.applySource(undefined, { ...sample }, {}, [], true);
+      showHardware(initialHardware);
+    } else {
+      previewOutput = targetOutput;
+      showOutput(targetOutput);
+    }
+    appearanceOverridden = false;
+    showWorkspaceConfig([]);
+    showSource(undefined, 'Built-in defaults');
+    rememberSource('Built-in defaults');
+    bindings = {};
+    loadAppearance(sample, false);
+    syncRemoteButton();
+    say('Restored built-in defaults');
+  } catch (error) {
+    report(error);
+  } finally {
+    setStageBusy('');
+    nativeActionPending = false;
+    syncGreeterScene();
     renderSession();
   }
 }
@@ -553,14 +906,21 @@ async function applySource(rules = workspaceRules) {
     throw new Error('This config contains no supported appearance settings or hardware bindings.');
   }
   setHyprlandStatus(result.error);
-  const chosen = moduleAliases(source).flatMap(({ name, selected }) => selected ? [[name, selected] as const] : []);
+  const chosen = result.aliases.flatMap(({ name, selected }) => selected ? [[name, selected] as const] : []);
   if (chosen.length) source.aliases = { ...source.aliases, ...Object.fromEntries(chosen) };
   const sameHyprland = source.format === appliedSource.format && source.name === appliedSource.name && source.text === appliedSource.text
     && JSON.stringify(source.modules ?? []) === JSON.stringify(appliedSource.modules ?? [])
     && JSON.stringify(source.aliases ?? {}) === JSON.stringify(appliedSource.aliases ?? {});
   const preserveAppearance = sameHyprland && appearanceOverridden;
   const values = !preserveAppearance && result.found.length ? result.appearance : appearance;
-  await reloadNativeSource(source, values, result.hardware, rules, preserveAppearance);
+
+  if (sameHyprland && rules === workspaceRules && native) {
+    await runNativeAction(async () => {
+      await native?.applyCompanions(source);
+    });
+  } else {
+    await reloadNativeSource(source, values, result.hardware, rules, preserveAppearance);
+  }
   appearanceOverridden = preserveAppearance;
   showWorkspaceConfig(rules);
   bindings = result.hardware;
@@ -568,11 +928,11 @@ async function applySource(rules = workspaceRules) {
   else update(false);
   if (!source.name && source.text.trim()) sourceName.textContent = 'Pasted config';
   rememberSource(sourceName.textContent);
+  clearRemoteLink();
   say('Config applied');
 }
 
 function showSelectedSource() {
-  const field = greeterField();
   const key = sourceFile.value;
   const waybar = waybarFilename();
   element('waybar-files').hidden = !waybar;
@@ -582,9 +942,10 @@ function showSelectedSource() {
   chooseWaybarEntry.hidden = !waybar || (isStylesheet ? waybar === waybarSource.style
     || (!waybarSource.style && waybar === 'style.css') : waybar === waybarSource.entry);
   element('source-format-bar').hidden = key !== '@main' || Boolean(draft.name);
-  element('source-detected-format').textContent = waybar ? (waybarFileKind(waybar) === 'style' ? 'CSS' : 'JSONC')
-    : field === 'toml' ? 'TOML' : field ? 'Command line'
-    : key === '@preview' ? 'Generated Lua' : (key === '@main' ? draft.format === 'lua' : key.toLowerCase().endsWith('.lua')) ? 'Lua' : 'Hyprlang';
+  const formatName = waybar ? (waybarKind === 'style' ? 'CSS' : 'JSONC')
+    : key === '@preview' ? 'Generated Lua'
+    : (key === '@main' ? draft.format === 'lua' : key.toLowerCase().endsWith('.lua')) ? 'Lua' : 'Hyprlang';
+  element('source-detected-format').textContent = `· ${formatName}`;
   const note = element('source-file-note');
   note.textContent = waybar ? (waybarFonts.size ? `${waybarFonts.size} local font files selected.` : 'Open a config with its CSS and any local font files.')
     : key === '@preview' ? 'Live appearance, display, workspace rules and active keybinds.'
@@ -608,30 +969,43 @@ function jumpToSource({ file, line }: PreviewLocation) {
   const lines = sourceText.value.split('\n');
   const index = Math.min(line, lines.length) - 1;
   const start = lines.slice(0, index).reduce((offset, text) => offset + text.length + 1, 0);
-  sourceText.focus({ preventScroll: true });
-  sourceText.setSelectionRange(start, start + (lines[index]?.length ?? 0));
+  if (touchPrimary.matches) {
+    (sourceDialog.open ? element('close-source') : sourceFile).focus({ preventScroll: true });
+  } else {
+    sourceText.focus({ preventScroll: true });
+    sourceText.setSelectionRange(start, start + (lines[index]?.length ?? 0));
+  }
   sourceText.scrollLeft = 0;
-  sourceText.scrollTop = Math.max(0, index - 1) * parseFloat(getComputedStyle(sourceText).lineHeight);
+  const lineHeight = parseFloat(getComputedStyle(sourceText).lineHeight);
+  sourceText.scrollTop = Math.max(0, index - 1) * lineHeight;
+  jumpedScrollTop = sourceText.scrollTop;
+  const editorCode = sourceText.parentElement;
+  if (editorCode) {
+    editorCode.style.setProperty('--jump-top', `${8 + index * lineHeight - sourceText.scrollTop}px`);
+    editorCode.style.setProperty('--jump-h', `${lineHeight}px`);
+    editorCode.dataset.jumped = 'true';
+    clearTimeout(jumpHighlightTimer);
+    jumpHighlightTimer = setTimeout(() => { delete editorCode.dataset.jumped; }, 2400);
+  }
   sourceText.scrollIntoView({ block: 'nearest' });
   if (phone.matches && !sourceDialog.open) {
     const overlap = stageColumn.getBoundingClientRect().bottom - sourceText.getBoundingClientRect().top + 8;
     if (overlap > 0) window.scrollBy(0, -overlap);
   }
 }
+
+sourceText.addEventListener('scroll', () => {
+  if (Math.abs(sourceText.scrollTop - jumpedScrollTop) > 2) delete sourceText.parentElement?.dataset.jumped;
+}, { passive: true });
 sourceText.addEventListener('input', () => {
+  delete sourceText.parentElement?.dataset.jumped;
   const waybar = waybarFilename();
   if (waybar) {
     waybarSource.files[waybar] = sourceText.value;
+    waybarDirty = true;
     waybarStatus = '';
     updateSourceStatus();
     updateDrafts();
-    return;
-  }
-  const field = greeterField();
-  if (field) {
-    greeterSource[field] = sourceText.value;
-    refreshGreeterDraft();
-    queueGreeterCheck(350, true);
     return;
   }
   const selected = selectedSourceFile();
@@ -639,37 +1013,44 @@ sourceText.addEventListener('input', () => {
   else if (sourceFile.value === 'hyprlock.conf' || sourceFile.value === 'hyprpaper.conf') {
     (draft.companions ??= []).push({ name: sourceFile.value, text: sourceText.value });
   }
+  sourceDirty = true;
   setHyprlandStatus('');
   updateDrafts();
   clearTimeout(aliasTimer);
-  aliasTimer = setTimeout(renderAliases, 180);
+  aliasTimer = setTimeout(() => renderAliases(), 180);
 });
+
 sourceFormat.addEventListener('change', () => {
   draft.format = sourceFormat.value === 'lua' ? 'lua' : 'conf';
+  sourceDirty = true;
   setHyprlandStatus('');
   renderAliases();
   showSourceFiles();
 });
+
 applySourceButton.addEventListener('click', () => {
   if (waybarFilename()) {
     void runNativeAction(async () => {
       try {
         await applyWaybar(waybarSource, waybarFonts);
+        clearRemoteLink();
         say('Waybar applied');
       } catch (error) {
         waybarStatus = messageOf(error);
         updateSourceStatus();
       }
     });
-  } else if (greeterField()) void runGreeterAction(applyGreeter);
-  else void applySource().catch(error => setHyprlandStatus(messageOf(error)));
+  } else {
+    void applySource().catch(error => setHyprlandStatus(messageOf(error)));
+  }
 });
+
 revertSourceButton.addEventListener('click', () => {
-  if (greeterField()) { revertGreeter(); return; }
   const selectedWaybar = waybarFilename();
   if (selectedWaybar) {
     waybarSource = structuredClone(appliedWaybar ?? defaultWaybar);
     waybarFonts = appliedWaybarFonts;
+    waybarDirty = false;
     waybarStatus = '';
     showSourceFiles('@waybar:' + (Object.hasOwn(waybarSource.files, selectedWaybar) ? selectedWaybar : waybarSource.entry));
     return;
@@ -679,13 +1060,14 @@ revertSourceButton.addEventListener('click', () => {
   showSourceFiles(selection);
   say('Source reverted');
 });
+
 const sourceHome = document.createComment('Source panel');
 sourcePanel.before(sourceHome);
 expandSource.addEventListener('click', () => {
   const scroll = { top: sourceText.scrollTop, left: sourceText.scrollLeft };
   sourceDialog.append(sourcePanel);
   sourceDialog.showModal();
-  sourceText.focus({ preventScroll: true });
+  (touchPrimary.matches ? element('close-source') : sourceText).focus({ preventScroll: true });
   sourceText.scrollTo(scroll);
 });
 element('close-source').addEventListener('click', () => sourceDialog.close());
@@ -695,24 +1077,72 @@ sourceDialog.addEventListener('close', () => {
   sourceText.scrollTo(scroll);
   expandSource.focus({ preventScroll: true });
 });
+
 reset.addEventListener('click', () => {
+  clearRemoteLink();
   appearance = { ...baseline };
   update();
-  say('Appearance reset');
+  say('Settings reverted');
 });
+
+async function loadRemote(ref: RemoteRef, updateUrl: boolean) {
+  remoteLoading = true;
+  syncRemoteButton();
+  updateNativeActions();
+  if (native) setStageBusy('Fetching remote config…');
+  try {
+    const result = await importRemote(ref);
+    setStageBusy('');
+    await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot));
+    if (!result.source && result.waybar) showSourceFiles('@waybar:' + result.waybar.entry);
+    remoteShareHash = result.shareHash;
+    if (updateUrl) history.replaceState(null, '', result.shareHash);
+    appliedHash = location.hash;
+    remoteUrl.value = result.shareHash.startsWith('#gh=') ? result.shareHash.slice(4)
+      : result.shareHash.startsWith('#gist=') ? result.shareHash.slice(6)
+      : result.shareHash.startsWith('#url=') ? decodeURIComponent(result.shareHash.slice(5)) : '';
+    if (result.warnings.length) {
+      const merged = [hyprlandStatus, ...result.warnings].filter(Boolean).join('\n');
+      setHyprlandStatus(merged);
+    }
+    say(result.warnings.length ? `Loaded ${result.name} with warnings.` : `Loaded ${result.name}`);
+  } finally {
+    setStageBusy('');
+    remoteLoading = false;
+    syncRemoteButton();
+    updateNativeActions();
+  }
+}
+
+remoteUrl.addEventListener('input', syncRemoteButton);
+
+remoteImportForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (hasUnappliedEdits() && !window.confirm('Replace your unapplied config edits?')) return;
+  const ref = parseRemoteInput(remoteUrl.value);
+  if (!ref) {
+    say('Enter a GitHub owner/repo, GitHub URL, Gist ID or URL, or HTTPS config URL.', true);
+    return;
+  }
+  void loadRemote(ref, true).catch(report);
+});
+
 for (const example of examples) sourceExample.add(new Option(example.name));
 loadExample.addEventListener('click', () => {
   const example = examples[sourceExample.selectedIndex];
-  if (!example || ((isSourceDirty() || (example.greeter && isGreeterDirty())) && !window.confirm('Replace your unapplied config edits?'))) return;
-  void load(example.appearance, example.name, example.source, example.workspaceRules, example.greeter)
+  if (!example || (hasUnappliedEdits(Boolean(example.greeter)) && !window.confirm('Replace your unapplied config edits?'))) return;
+  clearRemoteLink();
+  void load(example.appearance, example.name, example.source, example.workspaceRules, example.greeter, example.waybar, false)
     .then(() => say('Example loaded')).catch(report);
 });
+
 importButton.addEventListener('click', () => file.click());
 file.addEventListener('change', () => {
   void (async () => {
     const selected = Array.from(file.files ?? []);
     file.value = '';
     if (!selected.length) return;
+    if (hasUnappliedEdits() && !window.confirm('Replace your unapplied config edits?')) return;
     const toml = selected.filter(upload => /\.toml$/i.test(upload.name));
     if (toml.length > 1) throw new Error('Select one Tuigreet TOML file.');
     const greeter = toml[0];
@@ -721,46 +1151,43 @@ file.addEventListener('change', () => {
     const first = selected[0];
     async function showUploadedGreeter() {
       if (!greeter) return;
-      greeterSource.toml = await greeter.text();
-      setView('source');
-      sourceFile.value = '@greeter';
-      showSelectedSource();
-      refreshGreeterDraft();
-      queueGreeterCheck(0, true);
+      await greeterPanel.loadUploadedToml(await greeter.text());
+      setView('greeter');
     }
     if (!first) { await showUploadedGreeter(); return; }
-    const isLua = (file: File) => file.name.toLowerCase().endsWith('.lua');
-    const isConf = (file: File) => file.name.toLowerCase().endsWith('.conf');
-    if (selected.length > 1 && !selected.every(file => isLua(file) || isConf(file))) {
+    const isLua = (upload: File) => upload.name.toLowerCase().endsWith('.lua');
+    const isConf = (upload: File) => upload.name.toLowerCase().endsWith('.conf');
+    if (selected.length > 1 && !selected.every(upload => isLua(upload) || isConf(upload))) {
       throw new Error('Select a Hyprland config and its companion files.');
     }
     if (first.name.toLowerCase().endsWith('.json')) {
       if (first.size > maxPreviewBytes) throw new Error('That file exceeds the preview size limit.');
       const snapshot = readSnapshot(await first.text());
+      clearRemoteLink();
       await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter, snapshot.waybar);
       setView('appearance');
       await showUploadedGreeter();
       say('Preview opened');
       return;
     }
-    if (selected.reduce((total, file) => total + file.size, 0) > maxConfigBytes) {
+    if (selected.reduce((total, upload) => total + upload.size, 0) > maxConfigBytes) {
       throw new Error('The config source is larger than 192 KiB.');
     }
     const entry = selected.find(({ name }) => name.toLowerCase() === 'hyprland.lua') ?? selected.find(isLua)
       ?? selected.find(({ name }) => /^hyprland.*\.conf$/i.test(name))
       ?? selected.find(({ name }) => !/^hypr(?:lock|paper)(?:[-.])/i.test(name));
-    const rest = await Promise.all(selected.filter(file => file !== entry)
-      .map(async file => ({ name: file.name, text: await file.text() })));
+    const rest = await Promise.all(selected.filter(upload => upload !== entry)
+      .map(async upload => ({ name: upload.name, text: await upload.text() })));
     const source: ConfigSource = entry
       ? { format: isLua(entry) ? 'lua' : 'conf', name: entry.name, text: await entry.text() }
       : { ...emptySource, ...appliedSource };
-    const modules = rest.filter(file => file.name.toLowerCase().endsWith('.lua'));
-    const companions = rest.filter(file => file.name.toLowerCase().endsWith('.conf'));
+    const modules = rest.filter(item => item.name.toLowerCase().endsWith('.lua'));
+    const companions = rest.filter(item => item.name.toLowerCase().endsWith('.conf'));
     if (modules.length) source.modules = modules;
     if (companions.length) source.companions = entry ? companions
-      : [...(source.companions ?? []).filter(file => !companions.some(uploaded => uploaded.name === file.name)), ...companions];
+      : [...(source.companions ?? []).filter(item => !companions.some(uploaded => uploaded.name === item.name)), ...companions];
     checkConfigSize(source);
-    showSource(source, entry?.name ?? appliedName);
+    showSource(source, entry?.name ?? appliedName, true);
     try {
       await applySource(entry ? [] : workspaceRules);
       setView(hyprlandStatus || !entry ? 'source' : 'appearance');
@@ -772,149 +1199,6 @@ file.addEventListener('change', () => {
     }
   })().catch(report);
 });
-
-function showGreeterStatus(error: unknown) {
-  const message = messageOf(error);
-  const line = /preview-config\.toml:(\d+):\d+/.exec(message)?.[1];
-  const excerpt = /^[ \t]*\d+[ \t]*│[ \t]*(.+)$/m.exec(message)?.[1]?.trim();
-  const key = /^([\w-]+)\s*=/.exec(excerpt ?? '')?.[1];
-  const lines = greeterSource.toml.split('\n');
-  const matchingLines = (matches: (text: string) => boolean) =>
-    lines.flatMap((text, index) => matches(text.trim()) ? [index + 1] : []);
-  let original = excerpt ? matchingLines(text => text === excerpt) : [];
-  if (!original.length && key) {
-    original = matchingLines(text => /^(?:([\w-]+)|["']([\w-]+)["'])\s*=/.exec(text)?.slice(1).includes(key) === true);
-  }
-  const originalLine = original.length === 1 ? String(original[0]) : undefined;
-  const title = originalLine ? 'Line ' + originalLine
-    : line ? 'Line ' + line + ' in preview config' : '';
-  const type = /^error: invalid type: (\w+).*?, expected (u\d+)$/m.exec(message);
-  if (title && type && key) {
-    const heading = document.createElement('strong');
-    heading.textContent = title + ': Invalid type';
-    greeterStatus.replaceChildren(heading, '\nExpected an integer for ' + key + ', found a ' + type[1] + '.');
-  } else {
-    greeterStatus.textContent = title ? title + '\n' + message : message;
-  }
-  updateSourceStatus();
-  return originalLine ?? /^Line (\d+):/.exec(message)?.[1];
-}
-
-async function runGreeterAction(action: () => Promise<void>) {
-  if (greeterPending || nativeActionPending) return;
-  greeterPending = true;
-  updateNativeActions();
-  try {
-    await action();
-  } catch (error) {
-    showGreeterStatus(error);
-  } finally {
-    greeterPending = false;
-    syncGreeterScene();
-    renderSession();
-  }
-}
-
-function readGreeterDraft(): GreeterSource {
-  const encoder = new TextEncoder();
-  if (encoder.encode(greeterSource.toml).length > 32 * 1024) throw new Error('The greeter TOML file is larger than 32 KiB.');
-  if (encoder.encode(greeterSource.command).length > 4 * 1024) throw new Error('The greeter command line is larger than 4 KiB.');
-  return { ...greeterSource };
-}
-
-function clearGreeterError() {
-  greeterInvalid = false;
-  greeterErrorLine = undefined;
-  greeterStatus.textContent = '';
-  updateSourceStatus();
-}
-
-function queueGreeterCheck(delay = 350, fromSource = false) {
-  if (!previewAvailable || (!greeterEnabled && !fromSource)) return;
-  const revision = ++greeterRevision;
-  clearTimeout(greeterCheckTimer);
-  greeterChecking = true;
-  updateNativeActions();
-  greeterCheckTimer = setTimeout(async () => {
-    try {
-      await checkGreeter(readGreeterDraft());
-      if (revision === greeterRevision) clearGreeterError();
-    } catch (error) {
-      if (revision === greeterRevision) {
-        greeterInvalid = true;
-        greeterErrorLine = showGreeterStatus(error);
-      }
-    } finally {
-      if (revision === greeterRevision) {
-        greeterChecking = false;
-        updateNativeActions();
-      }
-    }
-  }, delay);
-}
-
-function refreshGreeterDraft() {
-  greeterText.value = greeterSource.toml;
-  greeterCommand.value = greeterSource.command;
-  refreshGreeter();
-  syncSourceText();
-  updateDrafts();
-}
-
-greeterText.addEventListener('input', () => {
-  greeterSource.toml = greeterText.value;
-  syncSourceText();
-  updateDrafts();
-  queueGreeterCheck();
-});
-greeterCommand.addEventListener('input', () => {
-  greeterSource.command = greeterCommand.value;
-  syncSourceText();
-  updateDrafts();
-  queueGreeterCheck();
-});
-element('open-greeter-toml').addEventListener('click', () => greeterFile.click());
-greeterFile.addEventListener('change', () => {
-  const selected = greeterFile.files?.[0];
-  greeterFile.value = '';
-  if (!selected) return;
-  if (selected.size > 32 * 1024) {
-    report(new Error('The greeter TOML file is larger than 32 KiB.'));
-    return;
-  }
-  void runGreeterAction(async () => {
-    greeterSource.toml = await selected.text();
-    refreshGreeterDraft();
-    queueGreeterCheck(0);
-  });
-});
-async function applyGreeter() {
-  const source = readGreeterDraft();
-  const desktop = native;
-  if (desktop && scene === 'greeter') {
-    await desktop.greeter(source);
-    greeterRunning = true;
-  } else {
-    await checkGreeter(source);
-  }
-  appliedGreeter = source;
-  saveGreeterSettings();
-  clearGreeterError();
-  say('Greeter applied');
-}
-greeterApply.addEventListener('click', () => { void runGreeterAction(applyGreeter); });
-
-function revertGreeter(announce = true) {
-  greeterSource = { ...appliedGreeter };
-  ++greeterRevision;
-  clearTimeout(greeterCheckTimer);
-  greeterChecking = false;
-  clearGreeterError();
-  refreshGreeterDraft();
-  updateNativeActions();
-  if (announce) say('Greeter reverted');
-}
-element('revert-greeter').addEventListener('click', () => revertGreeter());
 
 const bootConsole = element('boot-console');
 const bootDetail = element('boot-detail');
@@ -947,6 +1231,7 @@ const dock = element('dock');
 
 function arrangeLayout() {
   const compact = phone.matches;
+  bindsPanel.setFullscreen(fullscreen);
   const paletteHost = compact && !fullscreen ? phonePalette : stagePanels;
   if (keyPalette.parentElement !== paletteHost) paletteHost.append(keyPalette);
   const tabHost = compact ? stageColumn : inspector;
@@ -956,12 +1241,32 @@ function arrangeLayout() {
   }
   if (fullscreen && dock.parentElement !== stage) stage.append(dock);
   if (!fullscreen && dock.parentElement !== stageColumn) stage.after(dock);
-  for (const [id, slot] of [['session-status', 'status'], ['hardware', 'hardware'], ['new-window', 'terminal']] as const) {
-    const target = element((compact && !fullscreen ? 'phone-' : 'dock-') + slot);
-    const control = element(id);
-    if (control.parentElement !== target) target.append(control);
+
+  const zoomHost = fullscreen ? stageActions : stageZoomSlot;
+  if (zoomControl.parentElement !== zoomHost) zoomHost.append(zoomControl);
+  const fullscreenHost = fullscreen ? stageActions : stageFullscreenSlot;
+  if (fullscreenButton.parentElement !== fullscreenHost) fullscreenHost.append(fullscreenButton);
+
+  const keysHost = fullscreen ? fullscreenKeysSlot : compact ? stageKeysSlot : dockKeysSlot;
+  if (keyPaletteToggle.parentElement !== keysHost) keysHost.append(keyPaletteToggle);
+  const terminalHost = compact && !fullscreen ? stageTerminalSlot : dockTerminalSlot;
+  if (newWindow.parentElement !== terminalHost) terminalHost.append(newWindow);
+
+  const hardwareHost = compact && !fullscreen ? phoneHardwareSlot : dockHardwareSlot;
+  const hardware = element('hardware');
+  if (hardware.parentElement !== hardwareHost) hardwareHost.append(hardware);
+  phoneHardwareGroup.hidden = !native || !compact || fullscreen;
+
+  if (narrowStacked.matches) displayPopover.hidePopover();
+  syncStickyHeight();
+}
+
+function syncStickyHeight() {
+  if (phone.matches && !fullscreen) {
+    document.documentElement.style.setProperty('--stage-sticky-h', Math.round(stageColumn.getBoundingClientRect().height) + 'px');
+  } else {
+    document.documentElement.style.removeProperty('--stage-sticky-h');
   }
-  if (compact) displayPopover.hidePopover();
 }
 
 function paintSlider(input: HTMLInputElement) {
@@ -971,45 +1276,42 @@ function paintSlider(input: HTMLInputElement) {
 }
 
 function updateNativeActions() {
-  const busy = sessionStarting || nativeActionPending || greeterPending;
-  controls.inert = sessionStarting;
-  reset.disabled = sessionStarting;
+  const busy = isBusy();
+  controls.inert = sessionStarting || remoteLoading;
+  disableWithFocus(reset, sessionStarting || remoteLoading || isAppearanceBaseline(), element('appearance-tab'));
   importButton.disabled = busy;
   const generated = sourceFile.value === '@preview';
-  const greeterFile = greeterField();
   sourceText.readOnly = busy || generated;
   applySourceButton.hidden = revertSourceButton.hidden = generated;
-  applySourceButton.textContent = waybarFilename() ? 'Apply to Waybar' : greeterFile ? 'Apply to greeter' : 'Apply to preview';
+  applySourceButton.textContent = waybarFilename() ? 'Apply to Waybar' : 'Apply to preview';
   openWaybar.disabled = chooseWaybarEntry.disabled = busy;
-  applySourceButton.disabled = busy || Boolean(waybarFilename() && !readStatusBar('waybar')) || Boolean(greeterFile && (!previewAvailable || greeterChecking || greeterInvalid));
   loadExample.disabled = busy;
+  remoteUrl.disabled = loadRemoteButton.disabled = busy;
   resizePreview.disabled = phoneResolution.disabled = phoneScale.disabled = busy;
   displayButton.disabled = busy && !displayPopover.matches(':popover-open');
-  barSelect.value = preferredBar ?? '';
+  barSelect.value = waybarPreferred ? 'waybar' : '';
   barSelect.disabled = busy || !native;
-  greeterAtBoot.checked = greeterEnabled;
-  greeterAtBoot.disabled = busy || !previewAvailable;
-  greeterTab.disabled = !greeterEnabled || !previewAvailable;
-  if (greeterTab.disabled && tab === 'greeter') setView('session');
-  greeterApply.disabled = busy || greeterTab.disabled || greeterChecking || greeterInvalid;
-  greeterText.readOnly = greeterCommand.readOnly = greeterPending;
-  element<HTMLButtonElement>('open-greeter-toml').disabled = greeterPending;
-  startSession.disabled = busy;
-  stopButtons.forEach(button => { button.disabled = busy; });
+  greeterPanel.syncUi();
+  startSession.disabled = sessionStartButton.disabled = busy;
+  stopButton.disabled = busy;
+  restartButtons.forEach(button => { button.disabled = busy || !native; });
+  resetDefaultsButton.disabled = busy;
   renderSegments(busy);
-  newWindow.disabled = busy || locked || !native;
-  workspaceButton.hidden = !native || sessionStarting || scene !== 'desktop';
-  if (workspaceButton.hidden) workspacePopover.hidePopover();
-  workspaceButton.disabled = newWorkspace.disabled = busy;
+  const desktopReady = Boolean(native) && !sessionStarting && !locked && scene === 'desktop';
+  newWindow.disabled = busy || !desktopReady;
+  workspaceButton.hidden = !native || sessionStarting;
+  if (!desktopReady) workspacePopover.hidePopover();
+  workspaceButton.disabled = busy || !desktopReady;
+  newWorkspace.disabled = busy || !desktopReady;
   workspaceList.setAttribute('aria-disabled', String(busy));
-  workspaceLayout.disabled = busy || !activeWorkspace;
+  workspaceLayout.disabled = busy || !activeWorkspace || !desktopReady;
   updateDrafts();
 }
 
 function renderSegments(busy: boolean) {
   for (const button of sceneButtons) {
     const active = button.dataset.scene === scene;
-    button.hidden = button.dataset.scene === 'greeter' && greeterTab.disabled;
+    button.hidden = button.dataset.scene === 'greeter' && greeterPanel.tabDisabled;
     button.disabled = !native;
     button.setAttribute('aria-disabled', String(busy));
     button.setAttribute('aria-pressed', String(active));
@@ -1025,6 +1327,8 @@ function clearPendingBinds() {
 function showPreviewReport(report: PreviewReport | undefined, hasSource = true) {
   sourceReport = hasSource ? report : undefined;
   clearPendingBinds();
+  bindsPanel.setActiveSubmap('');
+  syncStageSubmap();
   activeBinds = report?.binds ?? [];
   syncSourceText();
   bindsPanel.setBinds(activeBinds);
@@ -1036,7 +1340,12 @@ function showPreviewReport(report: PreviewReport | undefined, hasSource = true) 
   if (!report || !hasSource) return;
   const counts = document.createElement('span');
   counts.setAttribute('role', 'status');
-  counts.textContent = `${report.loaded} loaded, ${report.skipped} skipped, ${report.unsupported} unsupported`;
+  const summaryParts: string[] = [];
+  if (report.loaded > 0) summaryParts.push(`${report.loaded} loaded`);
+  else summaryParts.push(`Applied ${mainFilename()}`);
+  if (report.skipped > 0) summaryParts.push(`${report.skipped} skipped`);
+  if (report.unsupported > 0) summaryParts.push(`${report.unsupported} unsupported`);
+  counts.textContent = summaryParts.join(' · ');
   const notices = report.notices.filter(notice => notice.type !== 'error');
   if (notices.length) {
     const details = document.createElement('details');
@@ -1082,7 +1391,7 @@ function showPreviewReport(report: PreviewReport | undefined, hasSource = true) 
     button.append(size);
     button.addEventListener('click', () => {
       fillOutputFields(output);
-      void runNativeAction(() => applyDisplay(output, readNativeLaunchMode(launchMode.value)));
+      void runNativeAction(() => applyDisplay(output));
     });
     modes.append(button);
   }
@@ -1099,7 +1408,7 @@ function setHyprlandStatus(status: string) {
 
 function updateSourceStatus() {
   const waybar = waybarFilename();
-  sourceStatus.textContent = waybar ? waybarStatus : greeterField() ? greeterStatus.textContent : sourceFile.value === '@preview' ? '' : hyprlandStatus;
+  sourceStatus.textContent = waybar ? waybarStatus : sourceFile.value === '@preview' ? '' : hyprlandStatus;
   element('waybar-notices').hidden = !waybar || !element('waybar-notice-list').childElementCount;
 }
 
@@ -1125,23 +1434,15 @@ function showShortcutHints() {
   const switching = workspaceHint('switch-workspace-shortcut', false);
   const moving = workspaceHint('move-workspace-shortcut', true);
   element('workspace-shortcuts').hidden = !switching && !moving;
-
-  const close = defaults.has('SUPER + C');
-  const floating = defaults.has('SUPER + V');
-  const directions = ['UP', 'DOWN', 'LEFT', 'RIGHT'].filter(key => defaults.has('SUPER + ' + key));
-  const arrows: Record<string, string> = { UP: '↑', DOWN: '↓', LEFT: '←', RIGHT: '→' };
-  element('close-window-shortcut').hidden = !close;
-  element('float-window-shortcut').hidden = !floating;
-  element('focus-window-shortcut').hidden = !directions.length;
-  element('focus-window-shortcut').querySelector('kbd')!.textContent = 'Super ' + directions.map(key => arrows[key]).join('');
-  element('window-shortcuts').hidden = !close && !floating && !directions.length;
 }
 
 function observeBindInput(keys: string, phase: 'press' | 'release') {
   if (!bindsPanel.recordingEvents || !activeBinds.length) return;
   const combo = bindKey(keys);
   const suffix = combo.split(' + ').at(-1);
+  const active = bindsPanel.activeSubmap;
   const candidates = activeBinds.filter(bind => {
+    if (!bind.flags.includes('submap_universal') && (bind.submap ?? '') !== active) return false;
     const expected = bindKey(bind.keys);
     return expected === combo || bind.flags.includes('ignore_mods') && expected.split(' + ').at(-1) === suffix;
   });
@@ -1157,6 +1458,7 @@ function observeBindInput(keys: string, phase: 'press' | 'release') {
 function receivePreviewMessage(message: PreviewMessage) {
   if (message.type === 'source-report') showPreviewReport(message.report, message.hasSource);
   else if (message.type === 'workspaces') showWorkspaces(message.workspaces);
+  else if (message.type === 'submap') { bindsPanel.setActiveSubmap(message.name); syncStageSubmap(); }
   else if (message.type === 'preview-terminal') newWindow.click();
   else if (message.type === 'preview-lock') {
     if (native && !locked) void runNativeAction(() => enterScene('lock'));
@@ -1198,7 +1500,7 @@ function syncKeyboardCapture() {
 function renderSession() {
   const running = Boolean(native);
   bootConsole.hidden = !sessionStarting;
-  element('boot-greeter').hidden = !greeterEnabled;
+  element('boot-greeter').hidden = !greeterPanel.enabled;
   sessionState.hidden = running || sessionStarting;
   sessionTitle.textContent = !previewAvailable ? 'Hyprland is unavailable'
     : sessionError ? 'Hyprland couldn’t run' : 'Session stopped';
@@ -1206,35 +1508,44 @@ function renderSession() {
     : sessionError;
   startSession.hidden = !previewAvailable || sessionStarting;
   startSession.textContent = sessionError ? 'Try again' : 'Start session';
-  element('hardware').hidden = element('phone-display').hidden = displayButton.hidden = zoomButton.hidden = !running;
-  stopButtons.forEach(button => { button.hidden = !running; });
-  element('session-status').textContent = running ? 'Hyprland session running'
+  sessionStartButton.hidden = running || sessionStarting || !previewAvailable;
+  sessionStartButton.textContent = sessionError ? 'Try again' : 'Start';
+  element('hardware').hidden = element('phone-display').hidden = displayButton.hidden = zoomControl.hidden = toggleStageControls.hidden = !running;
+  phoneHardwareGroup.hidden = !running || !phone.matches || fullscreen;
+  sessionResolution.hidden = !running;
+  stopButton.hidden = !running;
+  restartButtons.forEach(button => { button.hidden = !running; });
+  const statusEl = element('session-status');
+  statusEl.textContent = running ? 'Hyprland running'
     : sessionStarting ? 'Booting Linux…' : previewAvailable ? 'Session stopped' : 'Hyprland is unavailable';
+  statusEl.dataset.state = running ? 'running' : sessionStarting ? 'starting' : 'stopped';
   if (!running) {
     nativeDim.hidden = nativeOsd.hidden = true;
     clearTimeout(osdTimer);
     displayPopover.hidePopover();
   }
   bindsPanel.setAvailable(running);
+  syncStageSubmap();
   syncKeyboardCapture();
   updateNativeActions();
 }
 
 function syncGreeterScene() {
-  if (native && scene === 'greeter' && !greeterRunning && !nativeActionPending && !greeterPending) {
+  if (native && scene === 'greeter' && !greeterRunning && !nativeActionPending && !greeterPanel.pending) {
     scene = 'desktop';
     say('Greeter closed');
   }
 }
 
 async function enterScene(next: Scene, announceLock = true) {
-  if (next === 'greeter' && !greeterEnabled) return;
+  if (next === 'greeter' && !greeterPanel.enabled) return;
   const desktop = native;
   if (desktop) {
     if (locked && next !== 'lock') {
       await desktop.unlock();
       locked = false;
       scene = 'desktop';
+      say('');
     }
     if (greeterRunning && next !== 'greeter') {
       await desktop.closeGreeter();
@@ -1242,14 +1553,14 @@ async function enterScene(next: Scene, announceLock = true) {
       scene = 'desktop';
     }
     if (next === 'lock' && !locked) {
-      lockLoading.hidden = false;
+      setStageBusy('Opening lock screen…');
       try { await desktop.lock(); }
-      finally { lockLoading.hidden = true; }
+      finally { setStageBusy(''); }
       locked = true;
       if (announceLock) say('Lock screen open. Choose Desktop to unlock.');
     }
     if (next === 'greeter' && !greeterRunning) {
-      await desktop.greeter(appliedGreeter);
+      await desktop.greeter(greeterPanel.applied);
       greeterRunning = true;
     }
   }
@@ -1257,7 +1568,7 @@ async function enterScene(next: Scene, announceLock = true) {
 }
 
 async function runNativeAction(action: () => Promise<void>) {
-  if (nativeActionPending || greeterPending) return;
+  if (nativeActionPending || greeterPanel.pending) return;
   nativeActionPending = true;
   updateNativeActions();
   try {
@@ -1276,39 +1587,38 @@ function stopSession(message = '') {
   native = undefined;
   showWorkspaces([]);
   sessionError = message;
-  greeterRevision++;
-  clearTimeout(greeterCheckTimer);
-  greeterChecking = false;
   nativeViewport.hidden = true;
   locked = greeterRunning = false;
   showPreviewReport(undefined);
-  clearTimeout(timer);
+  clearTimeout(applyTimer);
   renderSession();
   say('');
 }
 
-function rememberStatusBar(id: StatusBarId | undefined) {
-  preferredBar = id;
-  try { localStorage.setItem(barStorageKey, id ?? ''); } catch { /* Storage is optional. */ }
+function rememberWaybar(enabled: boolean) {
+  waybarPreferred = enabled;
+  if (enabled) writeStorage(barStorageKey, 'waybar');
+  else removeStorage(barStorageKey);
 }
 
 function statusBarFailed(error: unknown) {
-  rememberStatusBar(undefined);
+  rememberWaybar(false);
   updateNativeActions();
   report(error);
 }
 
 async function applyWaybar(source: WaybarSource, fonts: typeof noWaybarFonts) {
-  const compiled = compileWaybar(source, statusBars.waybar.files['style.css']);
+  const compiled = compileWaybar(source, waybarDefaults.files['style.css']);
   const next = { files: compiled.files, fonts };
-  if (readStatusBar('waybar')) {
-    if (native) await chooseStatusBar('waybar', next);
-    else preferredBar = 'waybar';
+  if (hasWaybar) {
+    if (native) await chooseWaybar(true, next);
+    else waybarPreferred = true;
   }
   appliedWaybar = structuredClone(source);
   waybarSource = structuredClone(source);
   appliedWaybarFonts = waybarFonts = fonts;
   waybarPreview = next;
+  waybarDirty = false;
   const count = compiled.notices.length;
   element('waybar-notice-count').textContent = count + (count === 1 ? ' preview adjustment' : ' preview adjustments');
   element('waybar-notice-list').replaceChildren(...compiled.notices.map(text => {
@@ -1318,43 +1628,46 @@ async function applyWaybar(source: WaybarSource, fonts: typeof noWaybarFonts) {
   }));
   waybarStatus = '';
   updateSourceStatus();
+  updateDrafts();
 }
 
 openWaybar.addEventListener('click', () => waybarUpload.click());
 chooseWaybarEntry.addEventListener('click', () => {
-  const file = waybarFilename();
-  if (!file) return;
-  if (waybarFileKind(file) === 'style') waybarSource.style = file;
-  else waybarSource.entry = file;
+  const name = waybarFilename();
+  if (!name) return;
+  if (waybarFileKind(name) === 'style') waybarSource.style = name;
+  else waybarSource.entry = name;
+  waybarDirty = true;
   waybarStatus = '';
-  showSourceFiles('@waybar:' + file);
+  showSourceFiles('@waybar:' + name);
 });
 waybarUpload.addEventListener('change', () => {
   const uploads = [...(waybarUpload.files ?? [])];
   waybarUpload.value = '';
   if (!uploads.length) return;
   void (async () => {
-    if (uploads.length > 24 || new Set(uploads.map(file => file.name)).size !== uploads.length
-      || uploads.some(file => !waybarFileKind(file.name))) {
+    if (uploads.length > maxWaybarFiles || new Set(uploads.map(upload => upload.name)).size !== uploads.length
+      || uploads.some(upload => !waybarFileKind(upload.name))) {
       throw new Error('Choose distinct Waybar config, CSS, or TTF and OTF font files.');
     }
-    const configs = uploads.filter(file => waybarFileKind(file.name) === 'config');
-    const fonts = uploads.filter(file => waybarFileKind(file.name) === 'font');
-    const text = uploads.filter(file => waybarFileKind(file.name) !== 'font');
-    if (text.reduce((total, file) => total + file.size, 0) > maxWaybarBytes) throw new Error('Waybar config and CSS files can total up to 192 KiB.');
+    const configs = uploads.filter(upload => waybarFileKind(upload.name) === 'config');
+    const fonts = uploads.filter(upload => waybarFileKind(upload.name) === 'font');
+    const text = uploads.filter(upload => waybarFileKind(upload.name) !== 'font');
+    if (text.reduce((total, upload) => total + upload.size, 0) > maxWaybarBytes) throw new Error('Waybar config and CSS files can total up to 192 KiB.');
     const nextFonts = fonts.length ? new Map(waybarFonts) : waybarFonts;
-    const fontBytes = [...nextFonts].reduce((total, [name, bytes]) => total + (fonts.some(file => file.name === name) ? 0 : bytes.byteLength), 0);
-    if (fontBytes + fonts.reduce((total, file) => total + file.size, 0) > maxWaybarFontBytes) {
+    const fontBytes = [...nextFonts].reduce((total, [name, bytes]) => total + (fonts.some(upload => upload.name === name) ? 0 : bytes.byteLength), 0);
+    if (fontBytes + fonts.reduce((total, upload) => total + upload.size, 0) > maxWaybarFontBytes) {
       throw new Error('Waybar fonts can total up to 12 MiB.');
     }
-    for (const file of fonts) nextFonts.set(file.name, new Uint8Array(await file.arrayBuffer()));
-    const files = Object.fromEntries(await Promise.all(text.map(async file => [file.name, await file.text()] as const)));
-    const entry = configs.find(file => file.name === 'config.jsonc')?.name ?? configs.find(file => file.name === 'config')?.name
+    for (const upload of fonts) nextFonts.set(upload.name, new Uint8Array(await upload.arrayBuffer()));
+    const files = Object.fromEntries(await Promise.all(text.map(async upload => [upload.name, await upload.text()] as const)));
+    const entry = configs.find(upload => upload.name === 'config.jsonc')?.name ?? configs.find(upload => upload.name === 'config')?.name
       ?? configs[0]?.name ?? waybarSource.entry;
     const next = readWaybarSource(configs.length ? { entry, files } : { ...waybarSource, files: { ...waybarSource.files, ...files } });
-    if (!next) throw new Error('Waybar config and CSS files can total up to 192 KiB across 24 files.');
+    if (!next) throw new Error(`Waybar config and CSS files can total up to 192 KiB across ${maxWaybarFiles} files.`);
     waybarSource = next;
     waybarFonts = nextFonts;
+    waybarDirty = true;
     waybarStatus = '';
     showSourceFiles('@waybar:' + (configs.length ? entry : text[0]?.name ?? entry));
   })().catch(error => {
@@ -1363,21 +1676,21 @@ waybarUpload.addEventListener('change', () => {
   });
 });
 
-async function chooseStatusBar(id: StatusBarId | undefined, preview = waybarPreview) {
+async function chooseWaybar(enabled: boolean, preview = waybarPreview) {
   if (!native) return;
-  barLoading.textContent = id ? 'Opening ' + statusBars[id].label + '…' : 'Hiding status bar…';
+  barLoading.textContent = enabled ? 'Opening ' + waybarDefaults.label + '…' : 'Hiding status bar…';
   barLoading.hidden = false;
   try {
-    await native.setStatusBar(id, preview);
-    rememberStatusBar(id);
+    await native.setWaybar(enabled, preview);
+    rememberWaybar(enabled);
   } finally {
     barLoading.hidden = true;
   }
 }
 
 barSelect.addEventListener('change', () => {
-  const id = readStatusBar(barSelect.value);
-  void runNativeAction(() => chooseStatusBar(id));
+  const enabled = barSelect.value === 'waybar';
+  void runNativeAction(() => chooseWaybar(enabled));
 });
 
 async function startNative() {
@@ -1390,7 +1703,7 @@ async function startNative() {
   const output = previewOutput;
   nativeViewport.hidden = false;
   try {
-    native = await openNative(nativeDesktop, preferredMode, { ...appearance }, bindings, output, ({ state, control }) => {
+    native = await openNative(nativeDesktop, { ...appearance }, bindings, output, ({ state, control }) => {
       showHardware(state, control);
     }, running => {
       greeterRunning = running;
@@ -1407,31 +1720,21 @@ async function startNative() {
     showOutput(output);
     showHardware(initialHardware);
     scene = 'desktop';
-    if (greeterEnabled) {
-      await native.greeter(appliedGreeter, detail => showBootStep('greeter', detail));
+    if (greeterPanel.enabled) {
+      await native.greeter(greeterPanel.applied, detail => showBootStep('greeter', detail));
       greeterRunning = true;
       scene = 'greeter';
     }
     update(false);
     sessionStarting = false;
     renderSession();
-    if (preferredBar) await chooseStatusBar(preferredBar).catch(statusBarFailed);
+    if (waybarPreferred) await chooseWaybar(true).catch(statusBarFailed);
   } catch (error) {
     stopSession(messageOf(error));
   } finally {
     sessionStarting = false;
   }
 }
-
-greeterAtBoot.addEventListener('change', () => {
-  const enabled = greeterAtBoot.checked;
-  void runNativeAction(async () => {
-    if (!enabled && scene === 'greeter') await enterScene('desktop');
-    greeterEnabled = enabled;
-    saveGreeterSettings();
-    if (enabled && isGreeterDirty()) queueGreeterCheck();
-  });
-});
 
 for (const button of sceneButtons) {
   button.addEventListener('click', () => {
@@ -1445,10 +1748,18 @@ sceneButtons[0]?.parentElement?.addEventListener('keydown', event => {
   navigateButtons(event, sceneButtons, button => button.click());
 });
 startSession.addEventListener('click', () => { void runNativeAction(startNative); });
-stopButtons.forEach(button => button.addEventListener('click', () => {
+sessionStartButton.addEventListener('click', () => { void runNativeAction(startNative); });
+stopButton.addEventListener('click', () => {
+  if (!window.confirm('Stop the Hyprland session? Starting again will reboot the browser VM.')) return;
   stopSession();
-  startSession.focus();
+  (tab === 'session' && !sessionStartButton.hidden ? sessionStartButton : startSession).focus();
+});
+restartButtons.forEach(button => button.addEventListener('click', () => {
+  void restartHyprland().catch(report);
 }));
+resetDefaultsButton.addEventListener('click', () => {
+  void resetToDefaults();
+});
 
 for (const option of outputScales) {
   for (const select of [outputScale, phoneScale]) select.add(new Option(String(option) + '×', String(option)));
@@ -1480,7 +1791,13 @@ for (const button of presets) {
 }
 
 function showOutput(output: NativeOutput) {
-  element('display-label').textContent = dimensions(output) + ' at ' + output.scale + '×';
+  workspace.style.setProperty('--stage-aspect', `${output.width} / ${output.height}`);
+  workspace.style.setProperty('--stage-ratio', String(output.width / output.height));
+  const displayText = dimensions(output) + ' at ' + output.scale + '×';
+  element('display-label').textContent = displayText;
+  displayButton.title = 'Display: ' + displayText;
+  displayButton.setAttribute('aria-label', 'Display: ' + displayText);
+  sessionResolution.textContent = displayText;
   phoneResolution.querySelector('option[data-custom]')?.remove();
   const key = outputKey(output.width, output.height);
   if (!Array.from(phoneResolution.options).some(option => option.value === key)) {
@@ -1493,9 +1810,12 @@ function showOutput(output: NativeOutput) {
 }
 
 function stageOutput(): NativeOutput {
+  const availHeight = fullscreen || phone.matches
+    ? nativeViewport.clientHeight
+    : Math.max(nativeViewport.clientHeight, stageColumn.clientHeight - stageBar.offsetHeight - dock.offsetHeight - 48);
   return {
     width: Math.min(outputBounds.maxWidth, Math.max(outputBounds.minWidth, nativeViewport.clientWidth)),
-    height: Math.min(outputBounds.maxHeight, Math.max(outputBounds.minHeight, nativeViewport.clientHeight)),
+    height: Math.min(outputBounds.maxHeight, Math.max(outputBounds.minHeight, availHeight)),
     scale: 1,
   };
 }
@@ -1534,7 +1854,18 @@ function showWorkspaces(next: Workspace[]) {
   workspaces = next.sort((a, b) => a.selector.localeCompare(b.selector, undefined, { numeric: true }));
   activeWorkspace = workspaces.find(item => item.active);
   const label = (item: Workspace) => item.name === item.selector ? 'Workspace ' + item.selector : item.name;
-  element('workspace-current').textContent = activeWorkspace ? label(activeWorkspace) : 'Workspaces';
+  workspaceButton.setAttribute('aria-label', activeWorkspace ? label(activeWorkspace) : 'Workspaces');
+  const currentWs = element('workspace-current');
+  if (!activeWorkspace) {
+    currentWs.textContent = 'Workspaces';
+  } else if (activeWorkspace.name === activeWorkspace.selector) {
+    const prefix = document.createElement('span');
+    prefix.className = 'desktop-label';
+    prefix.textContent = 'Workspace ';
+    currentWs.replaceChildren(prefix, document.createTextNode(activeWorkspace.selector));
+  } else {
+    currentWs.textContent = activeWorkspace.name;
+  }
   workspaceList.replaceChildren(...workspaces.map(item => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -1546,13 +1877,14 @@ function showWorkspaces(next: Workspace[]) {
     const layout = document.createElement('small');
     layout.textContent = isWorkspaceLayout(item.layout) ? workspaceLayouts[item.layout] : item.layout;
     button.append(name, layout);
-    button.addEventListener('click', () => { void runNativeAction(async () => {
-      await native?.focusWorkspace(item.selector);
-    }); });
+    button.addEventListener('click', () => {
+      void runNativeAction(async () => { await native?.focusWorkspace(item.selector); });
+    });
     return button;
   }));
   workspaceLayout.value = activeWorkspace?.layout && isWorkspaceLayout(activeWorkspace.layout) ? activeWorkspace.layout : '';
-  workspaceLayout.disabled = !activeWorkspace || nativeActionPending || sessionStarting || greeterPending;
+  workspaceLayout.disabled = !activeWorkspace || nativeActionPending || sessionStarting || greeterPanel.pending;
+  syncTilingStrategy();
   if (focused) Array.from(workspaceList.children).find((item): item is HTMLButtonElement =>
     item instanceof HTMLButtonElement && item.dataset.workspace === focused)?.focus();
 }
@@ -1577,6 +1909,7 @@ workspaceLayout.addEventListener('change', () => {
       const rules = readWorkspaceRules([...workspaceRules.filter(item => item.selector !== rule.selector), rule]);
       if (!rules) throw new Error('The preview can save up to 128 workspace layout rules.');
       await native?.setWorkspaceRule(rule);
+      clearRemoteLink();
       showWorkspaceConfig(rules);
     } finally {
       workspaceLayout.value = isWorkspaceLayout(activeWorkspace?.layout) ? activeWorkspace.layout : '';
@@ -1610,45 +1943,35 @@ element('copy-workspace-rules').addEventListener('click', () => {
 displayPopover.addEventListener('beforetoggle', event => {
   if (event.newState !== 'open') return;
   fillOutputFields(previewOutput);
-  launchMode.value = preferredMode;
-  placePopover(displayPopover, element('stop-session'), 300);
+  placePopover(displayPopover, displayButton, 300);
 });
 displayPopover.addEventListener('toggle', event => {
   const open = event.newState === 'open';
   displayButton.setAttribute('aria-expanded', String(open));
   if (open) (displayPopover.querySelector<HTMLElement>('.preset[aria-pressed="true"]') ?? outputWidth).focus();
-  else if (!displayButton.hidden && !phone.matches) displayButton.focus();
+  else if (!displayButton.hidden && !narrowStacked.matches) displayButton.focus();
 });
 element('cancel-display').addEventListener('click', () => displayPopover.hidePopover());
-async function applyDisplay(output: NativeOutput | undefined, mode: NativeLaunchMode | undefined) {
+
+async function applyDisplay(output: NativeOutput | undefined) {
   const desktop = native;
-  if (!desktop || !mode) return;
+  if (!desktop) return;
   if (!output) throw new Error('Use up to 9.2 megapixels and dimensions that divide evenly by the selected scale.');
   const next = scene;
-  const restart = mode !== preferredMode;
   const previous = previewOutput;
-  if (!restart && previous.width === output.width && previous.height === output.height
-    && previous.scale === output.scale) {
+  if (previous.width === output.width && previous.height === output.height && previous.scale === output.scale) {
     displayPopover.hidePopover();
     return;
   }
   await enterScene('desktop');
   try {
-    if (restart) {
-      await desktop.restart(mode, { ...appearance }, bindings, output);
-      showHardware(initialHardware);
-    } else await desktop.resize(output);
-    preferredMode = mode;
+    await desktop.resize(output);
     previewOutput = output;
-    try {
-      localStorage.setItem(outputStorageKey, JSON.stringify(output));
-    } catch {
-      // The running session still uses the applied output when storage is unavailable.
-    }
+    writeStorage(outputStorageKey, JSON.stringify(output));
     showOutput(output);
     syncSourceText();
     displayPopover.hidePopover();
-    say(restart ? 'Native session restarted' : 'Display applied');
+    say('Display applied');
   } finally {
     if (native === desktop) await enterScene(next, false);
   }
@@ -1657,7 +1980,7 @@ async function applyDisplay(output: NativeOutput | undefined, mode: NativeLaunch
 outputForm.addEventListener('submit', event => {
   event.preventDefault();
   const output = readNativeOutput({ width: outputWidth.valueAsNumber, height: outputHeight.valueAsNumber, scale: Number(outputScale.value) });
-  void runNativeAction(() => applyDisplay(output, readNativeLaunchMode(launchMode.value)));
+  void runNativeAction(() => applyDisplay(output));
 });
 
 function applyPhoneDisplay(event: Event) {
@@ -1667,7 +1990,7 @@ function applyPhoneDisplay(event: Event) {
     ?? (mobilePreset ? mobileNativeOutput : undefined);
   void runNativeAction(async () => {
     try {
-      await applyDisplay(output, preferredMode);
+      await applyDisplay(output);
     } finally {
       showOutput(previewOutput);
     }
@@ -1685,7 +2008,15 @@ function showHardware(state: HardwareState, control?: HardwareControl) {
   element('brightness-value').textContent = percent(state.brightness);
   element('volume-value').textContent = percent(state.volume);
   speakerMute.setAttribute('aria-pressed', String(state.muted));
+  speakerMute.querySelector('use')?.setAttribute('href', state.muted ? '#icon-volx' : '#icon-vol');
+  const speakerLabel = state.muted ? 'Unmute speaker' : 'Mute speaker';
+  speakerMute.setAttribute('aria-label', speakerLabel);
+  speakerMute.title = speakerLabel;
   micMute.setAttribute('aria-pressed', String(state.micMuted));
+  micMute.querySelector('use')?.setAttribute('href', state.micMuted ? '#icon-micx' : '#icon-mic');
+  const micLabel = state.micMuted ? 'Unmute microphone' : 'Mute microphone';
+  micMute.setAttribute('aria-label', micLabel);
+  micMute.title = micLabel;
   nativeDim.style.opacity = String(1 - state.brightness / 100);
   nativeDim.hidden = state.brightness === 100;
   if (!control) return;
@@ -1720,14 +2051,20 @@ newWindow.addEventListener('click', () => {
 });
 
 function snapshot(): Snapshot {
+  const includeAll = includeSource.checked || Boolean(remoteShareHash);
   let source: ConfigSource | undefined;
-  if (includeSource.checked) {
+  if (includeAll) {
     source = appliedSource.text.trim() || appliedSource.modules?.length || appliedSource.companions?.length
       ? appliedSource : { format: 'lua', text: appearanceLua(appearance) };
   }
-  const greeter = includeSource.checked && (appliedGreeter.toml || appliedGreeter.command) ? appliedGreeter : undefined;
-  const waybar = includeSource.checked && preferredBar === 'waybar' ? appliedWaybar : undefined;
+  const greeter = includeAll && (greeterPanel.applied.toml || greeterPanel.applied.command) ? greeterPanel.applied : undefined;
+  const waybar = includeAll && waybarPreferred ? appliedWaybar : undefined;
   return { version: 1, appearance: { ...appearance }, source, workspaceRules: workspaceRules.length ? workspaceRules : undefined, greeter, waybar };
+}
+
+function hasCustomConfig() {
+  return Boolean(appliedSource.text.trim() || appliedSource.modules?.length || appliedSource.companions?.length
+    || (waybarPreferred && appliedWaybar) || greeterPanel.applied.toml || greeterPanel.applied.command);
 }
 
 async function updateShare() {
@@ -1735,15 +2072,26 @@ async function updateShare() {
   shareLink.value = '';
   copy.disabled = true;
   try {
+    if (remoteShareHash) {
+      const url = makeRemoteLink(location.href, remoteShareHash);
+      if (revision !== shareRevision) return;
+      shareLink.value = url;
+      copy.disabled = !url;
+      shareNote.textContent = privateLink
+        ? 'This link uses your private inspector address. Download the preview to share it with someone else.'
+        : '';
+      return;
+    }
     const url = await makeLink(location.href, snapshot());
     if (revision !== shareRevision) return;
     shareLink.value = url;
     copy.disabled = !url;
-    shareNote.textContent = !url ? 'This config is too large for a link. Download the preview instead.'
+    shareNote.textContent = !url
+      ? 'This config is too large for a self-contained link. Download the preview, host it in a public GitHub repo or Gist, and share its link.'
       : privateLink ? 'This link uses your private inspector address. Download the preview to share it with someone else.'
       : includeSource.checked ? 'The link includes your config text. Review the source before sharing.'
       : '';
-    if (includeSource.checked && preferredBar === 'waybar' && appliedWaybarFonts.size) {
+    if (includeSource.checked && waybarPreferred && appliedWaybarFonts.size) {
       shareNote.textContent += ' Waybar fonts stay in this session.';
     }
   } catch (error) {
@@ -1752,7 +2100,12 @@ async function updateShare() {
 }
 
 element('share').addEventListener('click', () => {
-  includeSource.checked = false;
+  const remote = Boolean(remoteShareHash);
+  includeLabel.hidden = remote;
+  includeSource.checked = !remote && hasCustomConfig();
+  shareSummary.textContent = remote
+    ? 'Links directly to the remote config. Anyone opening it fetches the current files.'
+    : 'The link opens this preview in Hyprland Inspector.';
   shareStatus.textContent = '';
   dialog.showModal();
   void updateShare();
@@ -1778,16 +2131,24 @@ copy.addEventListener('click', async () => {
 
 update();
 showSourceFiles();
-refreshGreeterDraft();
+showOutput(previewOutput);
 arrangeLayout();
 updateZoomButton();
+syncStageControls();
 renderSession();
 phone.addEventListener('change', arrangeLayout);
+new ResizeObserver(syncStickyHeight).observe(stageColumn);
+window.addEventListener('resize', () => {
+  if (workspacePopover.matches(':popover-open')) placePopover(workspacePopover, workspaceButton, Math.min(300, innerWidth - 24));
+  if (displayPopover.matches(':popover-open')) placePopover(displayPopover, displayButton, 300);
+});
 wireFullscreen(stage, element<HTMLDialogElement>('stage-overlay'), fullscreenButton,
-  () => phone.matches || touchPrimary.matches, expanded => {
+  () => smallScreen.matches || touchPrimary.matches, expanded => {
     fullscreen = expanded;
     arrangeLayout();
+    syncStageSubmap();
     syncKeyboardCapture();
+    wakeFullscreenControls();
     if (!expanded && focusBindsOnExit) {
       focusBindsOnExit = false;
       queueMicrotask(focusBindsTab);
@@ -1796,19 +2157,36 @@ wireFullscreen(stage, element<HTMLDialogElement>('stage-overlay'), fullscreenBut
 
 async function loadHash() {
   try {
+    const remote = parseRemoteHash(location.hash);
+    if (remote) {
+      if (!native) bootDetail.textContent = 'Fetching remote config…';
+      await loadRemote(remote, false);
+      return;
+    }
     const shared = await fromHash(location.hash);
     if (shared) {
+      remoteShareHash = undefined;
       await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter, shared.waybar);
+      appliedHash = location.hash;
       setView('appearance');
       say('Shared preview loaded.');
     }
-  } catch {
-    say('Could not open this preview link. Ask for a new link or a preview file.', true);
+  } catch (error) {
+    say(parseRemoteHash(location.hash) ? messageOf(error) : 'Could not open this preview link. Ask for a new link or a preview file.', true);
   }
 }
-launchMode.add(new Option('start-hyprland', 'start-hyprland'));
-launchMode.add(new Option('Hyprland (direct)', 'direct'));
-const initialSession = loadHash().then(() => {
+
+const initialSession = coiReloading.then(async reloading => {
+  if (reloading) return;
+  prewarmRuntime();
+  await loadHash();
   if (previewAvailable) return runNativeAction(startNative);
 });
-window.addEventListener('hashchange', () => { void initialSession.then(loadHash); });
+window.addEventListener('hashchange', () => {
+  if (hasUnappliedEdits() && !window.confirm('Replace your unapplied config edits?')) {
+    history.replaceState(null, '', location.pathname + location.search + appliedHash);
+    return;
+  }
+  appliedHash = location.hash;
+  void initialSession.then(loadHash);
+});

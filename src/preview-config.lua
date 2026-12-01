@@ -18,6 +18,20 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
         end) .. '"'
     end
 
+    local logFile = io.open(logPath, "ab")
+    if logFile then logFile:setvbuf("line") end
+    local function writeLine(line)
+        if logBytes + #line > 2097152 then return end
+        if not logFile then
+            logFile = io.open(logPath, "ab")
+            if not logFile then return end
+            logFile:setvbuf("line")
+        end
+        logFile:write(line)
+        logFile:flush()
+        logBytes = logBytes + #line
+    end
+
     local function event(kind, fields)
         local parts = { '"type":' .. quote(kind) }
         for key, value in pairs(fields) do
@@ -32,13 +46,7 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
             end
             parts[#parts + 1] = quote(key) .. ":" .. value
         end
-        local line = "{" .. table.concat(parts, ",") .. "}\n"
-        if logBytes + #line > 2097152 then return end
-        local log = io.open(logPath, "ab")
-        if not log then return end
-        log:write(line)
-        log:close()
-        logBytes = logBytes + #line
+        writeLine("{" .. table.concat(parts, ",") .. "}\n")
     end
 
     local function atUpload(data)
@@ -200,6 +208,10 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
                     return {ok = false, error = detail}
                 end
                 action(dispatcher, args, "dispatched", "")
+                if dispatcher == "hl.dsp.submap" then
+                    local target = type(inputs[1]) == "string" and inputs[1] or ""
+                    event("submap", {name = (target == "reset" or target == "") and "" or target})
+                end
                 return plain(result)
             end)
         end
@@ -236,17 +248,28 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
     end
 
     local function missingDispatcher(path) return unavailable(path, true) end
-    local dsp, window = {}, {}
+    local dsp, window, workspace, group = {}, {}, {}, {}
     local nativeWindow = type(native.dsp.window) == "table" and native.dsp.window or {}
-    for _, key in ipairs({"focus", "layout", "no_op"}) do
+    local nativeWorkspace = type(native.dsp.workspace) == "table" and native.dsp.workspace or {}
+    local nativeGroup = type(native.dsp.group) == "table" and native.dsp.group or {}
+    for _, key in ipairs({"focus", "layout", "no_op", "submap"}) do
         dsp[key] = factory("hl.dsp." .. key, native.dsp[key])
     end
     for _, key in ipairs({"close", "float", "fullscreen", "fullscreen_state", "pseudo", "move", "swap",
-        "center", "cycle_next", "pin", "bring_to_top", "alter_zorder", "set_prop", "drag", "resize"}) do
+        "center", "cycle_next", "pin", "bring_to_top", "alter_zorder", "set_prop", "drag", "resize",
+        "toggle_group", "move_into_group", "move_out_of_group", "change_group_active", "lock_active_group"}) do
         window[key] = factory("hl.dsp.window." .. key, nativeWindow[key])
+    end
+    for _, key in ipairs({"toggle_special", "move_to", "move_to_silent", "rename", "swap_active"}) do
+        workspace[key] = factory("hl.dsp.workspace." .. key, nativeWorkspace[key])
+    end
+    for _, key in ipairs({"toggle", "move_into", "move_out", "change_active", "lock_active", "deny", "ignore_lock"}) do
+        group[key] = factory("hl.dsp.group." .. key, nativeGroup[key])
     end
     window.kill = skipDispatch("hl.dsp.window.kill", "The preview does not send process signals.")
     dsp.window = sealed(window, "hl.dsp.window", missingDispatcher)
+    dsp.workspace = sealed(workspace, "hl.dsp.workspace", missingDispatcher)
+    dsp.group = sealed(group, "hl.dsp.group", missingDispatcher)
     dsp.exec_cmd = commandFactory("hl.dsp.exec_cmd")
     dsp.exec_raw = commandFactory("hl.dsp.exec_raw")
     dsp.exit = skipDispatch("hl.dsp.exit", "Use Stop Session to close the preview.")
@@ -268,6 +291,7 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
     local bindFlags = {"locked", "repeating", "mouse", "release", "non_consuming", "auto_consuming", "transparent",
         "ignore_mods", "dont_inhibit", "long_press", "submap_universal", "click", "drag", "allow_input_capture"}
     local claimed, anyModifiers = {}, {}
+    local currentSubmap = nil
     local modAliases = {MOD4 = "SUPER", WIN = "SUPER", META = "SUPER", CONTROL = "CTRL", MOD1 = "ALT"}
     local function bindSlot(keys)
         local parts = {}
@@ -325,13 +349,14 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
             uploadError(detail)
             return
         end
-        if defaults then
+        if defaults and not currentSubmap then
             local slot, key = bindSlot(keys)
             claimed[slot] = true
             if opts.ignore_mods then anyModifiers[key] = true end
         end
         event("bind", atUpload({id = id, keys = keys, flags = flags, dispatcher = info.dispatcher,
-            args = info.args, skipReason = info.skipReason, callbackId = info.callbackId, defaultBinding = info.defaultBinding}))
+            args = info.args, skipReason = info.skipReason, callbackId = info.callbackId,
+            defaultBinding = info.defaultBinding, submap = currentSubmap}))
     end
 
     function api.on(name)
@@ -417,9 +442,21 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
         "float_gaps", "border_size", "no_border", "no_rounding", "decorate", "no_shadow", "default_name",
         "layout", "layout_opts", "animation")
 
+    local function ruleHandle(handle)
+        return setmetatable({
+            set_enabled = function(_, enabled)
+                if type(handle) == "table" or type(handle) == "userdata" then
+                    if type(handle.set_enabled) == "function" then
+                        pcall(handle.set_enabled, handle, enabled == true)
+                    end
+                end
+            end,
+        }, {__metatable = false})
+    end
+
     local function applyRule(name, allowed, parts)
         local rule = plain(parts)
-        if type(rule) ~= "table" then return end
+        if type(rule) ~= "table" then return ruleHandle(nil) end
         for key in pairs(rule) do
             if not allowed[key] then
                 report("skipped", name .. "." .. key .. " is restricted in the preview.")
@@ -427,13 +464,42 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
             end
         end
         if next(rule) then
-            native[name](rule)
-            report("loaded", name .. " " .. argument(rule.name or rule.workspace or ""))
+            local ok, handle = pcall(native[name], rule)
+            if ok then
+                report("loaded", name .. " " .. argument(rule.name or rule.workspace or ""))
+                return ruleHandle(handle)
+            end
+            report("skipped", name .. ": " .. textError(handle))
         end
+        return ruleHandle(nil)
     end
 
-    function api.window_rule(rule) applyRule("window_rule", windowFields, rule) end
-    function api.workspace_rule(rule) applyRule("workspace_rule", workspaceFields, rule) end
+    function api.window_rule(rule) return applyRule("window_rule", windowFields, rule) end
+    function api.workspace_rule(rule) return applyRule("workspace_rule", workspaceFields, rule) end
+    if type(native.layer_rule) == "function" then
+        function api.layer_rule(rule)
+            local parsed = plain(rule)
+            if type(parsed) ~= "table" then return ruleHandle(nil) end
+            local ok, handle = pcall(native.layer_rule, parsed)
+            if ok then
+                report("loaded", "layer_rule " .. argument(parsed.name or ""))
+                return ruleHandle(handle)
+            end
+            report("skipped", "layer_rule: " .. textError(handle))
+            return ruleHandle(nil)
+        end
+    end
+    if type(native.define_submap) == "function" then
+        function api.define_submap(name, fn)
+            if type(name) ~= "string" or type(fn) ~= "function" then return end
+            local previous = currentSubmap
+            currentSubmap = name
+            local ok, err = pcall(native.define_submap, name, fn)
+            currentSubmap = previous
+            if ok then report("loaded", "submap " .. name)
+            else report("skipped", "submap " .. name .. ": " .. textError(err)) end
+        end
+    end
 
     for _, name in ipairs({"curve", "animation"}) do
         if type(native[name]) == "function" then
@@ -452,6 +518,10 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
         report("skipped", "Device " .. (type(name) == "string" and name or "?") .. " is outside the nested session.")
     end
 
+    function api.gesture()
+        report("skipped", "Touchpad gestures are outside the nested session.")
+    end
+
     -- Keep Hyprland's emergency config from introducing terminal or launcher commands.
     native.bind("F35", function() return {pass_event = true} end, {non_consuming = true})
     local function noExec() return {ok = false} end
@@ -460,9 +530,18 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
     native.dsp.exec_raw = function() return noExec end
     os.execute = function() return nil, "exit", 126 end
 
+    local function isSafeModulePath(name)
+        if type(name) ~= "string" or #name > 128 or not name:match("^[%w_][%w_./@-]*%.[Ll][Uu][Aa]$") then return false end
+        if name:find("//", 1, true) then return false end
+        for seg in name:gmatch("[^/]+") do
+            if seg == "." or seg == ".." or not seg:match("^[%w_]") then return false end
+        end
+        return true
+    end
+
     local safeFiles = {}
     for _, name in ipairs(files) do
-        if type(name) == "string" and #name <= 128 and name:match("^[%w_][%w_.-]*%.[Ll][Uu][Aa]$") then
+        if isSafeModulePath(name) then
             safeFiles[name] = true
         end
     end
@@ -483,11 +562,30 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
     local cache, loading = {}, {}
     local env = {
         assert = assert, error = error, ipairs = ipairs, next = next, pairs = pairs,
+        pcall = pcall, xpcall = xpcall, rawequal = rawequal, rawget = rawget, rawset = rawset, rawlen = rawlen,
+        getmetatable = getmetatable, setmetatable = setmetatable, print = function() end,
         select = select, tonumber = tonumber, tostring = tostring, type = type,
         math = {}, string = {}, table = {}, utf8 = {},
-        package = {path = configDir .. "?.lua", cpath = "", searchers = {}, loaded = {}},
-        os = {getenv = function(key) if key == "HOME" then return home end end},
-        io = {open = readOnlyFile},
+        package = {path = configDir .. "?.lua;" .. configDir .. "?/init.lua", cpath = "", searchers = {}, loaded = {}},
+        os = {
+            getenv = function(key)
+                if key == "HOME" then return home end
+                if key == "XDG_CONFIG_HOME" then return home .. "/.config" end
+                if key == "PATH" then return "/usr/local/bin:/usr/bin:/bin" end
+            end,
+            clock = os.clock,
+            time = os.time,
+            date = os.date,
+        },
+        io = {
+            open = readOnlyFile,
+            close = function(file)
+                if type(file) == "table" and type(file.close) == "function" then return file:close() end
+            end,
+            type = function(file)
+                return type(file) == "table" and type(file.close) == "function" and "file" or nil
+            end,
+        },
         hl = sealed(api, "hl", unavailable),
     }
 
@@ -521,14 +619,21 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
     end
 
     function env.require(name)
-        if type(name) ~= "string" or #name > 128 or not name:match("^[%w_][%w_./-]*$") then
+        if type(name) ~= "string" or #name > 128 or not name:match("^[%w_][%w_./@-]*$") then
             report("skipped", "Lua require can only load uploaded modules.")
             return unavailable("require")
         end
-        local exact = name:match("%.[Ll][Uu][Aa]$") and name or name .. ".lua"
-        local base = exact:match("([^/]+)$")
-        if base == exact then base = exact:match("([^.]+%.[Ll][Uu][Aa])$") end
-        local target = safeFiles[exact] and exact or safeFiles[base] and base or aliases[name]
+        local stripped = name:gsub("%.[Ll][Uu][Aa]$", "")
+        local slashed = stripped:gsub("%.", "/")
+        local exact = stripped .. ".lua"
+        local byPath = slashed .. ".lua"
+        local byInit = slashed .. "/init.lua"
+        local base = byPath:match("([^/]+)$")
+        local target = safeFiles[exact] and exact
+            or safeFiles[byPath] and byPath
+            or safeFiles[byInit] and byInit
+            or safeFiles[base] and base
+            or aliases[name]
         if target and safeFiles[target] then return readModule(target) end
         uploadError("Missing uploaded Lua module: " .. name)
         return unavailable("require(" .. name .. ")")
@@ -546,6 +651,32 @@ local function previewLoad(home, files, aliases, entry, logPath, defaults)
             descriptors[handler] = {dispatcher = dispatcher, args = args, defaultBinding = 1}
             api.bind(keys, handler, options)
         end, native, event)
+    end
+    if type(native.get_workspaces) == "function" and type(native.on) == "function" and type(native.timer) == "function" then
+        local previousWs, pendingWs = nil, nil
+        local function snapshotWorkspaces()
+            pendingWs = nil
+            local active = native.get_active_special_workspace() or native.get_active_workspace()
+            local rows = {}
+            for _, ws in ipairs(native.get_workspaces()) do
+                local address = ws.addressable_name
+                if not ws.special and not ws.id and not address:match("^name:") then address = "name:" .. address end
+                rows[#rows + 1] = ('{"selector":%s,"name":%s,"layout":%s,"active":%s}'):format(
+                    quote(address), quote(ws.name), quote(ws.tiled_layout), tostring(ws == active))
+            end
+            local line = '{"type":"workspaces","workspaces":[' .. table.concat(rows, ",") .. ']}\n'
+            if line == previousWs then return end
+            previousWs = line
+            writeLine(line)
+        end
+        local function refreshWorkspaces()
+            if not pendingWs then pendingWs = native.timer(snapshotWorkspaces, { timeout = 10, type = "oneshot" }) end
+        end
+        for _, hook in ipairs({"workspace.active", "workspace.created", "workspace.removed",
+            "workspace.special_active", "config.props_refreshed", "hyprland.start"}) do
+            native.on(hook, refreshWorkspaces)
+        end
+        refreshWorkspaces()
     end
     event("ready", {})
 end

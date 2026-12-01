@@ -1,12 +1,12 @@
 import { parse, type Expression, type CallStatement, type Chunk, type Node } from 'luaparse';
-import { fromOptions, options, record } from './appearance';
+import { fromOptions, options, record, utf8Bytes, utf8Length } from './appearance';
 import { parseHardwareCommand, readHardwareKey, type HardwareBindings } from './hardware';
 
 export const maxConfigBytes = 192 * 1024;
 const maxSourceFiles = 128;
 const maxFilenameLength = 128;
-const sourceFilename = /^[A-Za-z0-9_][A-Za-z0-9._-]*\.(lua|conf)$/i;
-const moduleName = /^[\w-]+(?:[./][\w-]+)*$/;
+const sourceFilename = /^[A-Za-z0-9_][A-Za-z0-9._@-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._@-]*)*\.(lua|conf)$/i;
+const moduleName = /^[\w@-]+(?:[./][\w@-]+)*$/;
 export type ConfigFormat = 'lua' | 'conf';
 interface SourceFile { name: string; text: string }
 export interface ConfigSource {
@@ -19,15 +19,15 @@ export interface ConfigSource {
 }
 
 export function configBytes(source: ConfigSource) {
-  const encoder = new TextEncoder();
-  const size = (name: string, text: string) => encoder.encode(name).length + encoder.encode(text).length;
+  const size = (name: string, text: string) => utf8Length(name) + utf8Length(text);
   return size(source.name ?? '', source.text)
     + [...(source.modules ?? []), ...(source.companions ?? [])].reduce((total, file) => total + size(file.name, file.text), 0)
     + Object.entries(source.aliases ?? {}).reduce((total, [name, filename]) => total + size(name, filename), 0);
 }
 
-function isFilename(name: unknown, format: ConfigFormat): name is string {
+export function isConfigFilename(name: unknown, format: ConfigFormat): name is string {
   if (typeof name !== 'string' || name.length > maxFilenameLength) return false;
+  if (name.split('/').some(seg => seg === '.' || seg === '..')) return false;
   const match = sourceFilename.exec(name);
   return match?.[0] === name && match[1]?.toLowerCase() === format;
 }
@@ -43,27 +43,27 @@ export function readPreviewSource(raw: unknown): ConfigSource | undefined {
 
   const source: ConfigSource = { format: data.format, text: data.text };
   if (data.name !== undefined) {
-    if (!isFilename(data.name, source.format)) return;
+    if (!isConfigFilename(data.name, source.format)) return;
     source.name = data.name;
   }
 
-  const luaNames = new Set([source.name ?? 'hyprland.lua']);
-  for (const [field, format] of [['modules', 'lua'], ['companions', 'conf']] as const) {
+  const moduleNames = new Set([source.name ?? (source.format === 'lua' ? 'hyprland.lua' : 'hyprland.conf')]);
+  for (const [field, format] of [['modules', source.format], ['companions', 'conf']] as const) {
     const files = data[field];
     if (files === undefined) continue;
-    if ((field === 'modules' && source.format !== 'lua') || !Array.isArray(files) || files.length >= maxSourceFiles) return;
-    const names = field === 'modules' ? luaNames : new Set(source.name ? [source.name] : []);
+    if (!Array.isArray(files) || files.length >= maxSourceFiles) return;
+    const names = field === 'modules' ? moduleNames : new Set(source.name ? [source.name] : []);
     const validated: SourceFile[] = [];
     for (const value of files) {
       const file = record(value);
-      if (!isFilename(file?.name, format) || typeof file?.text !== 'string'
+      if (!isConfigFilename(file?.name, format) || typeof file?.text !== 'string'
         || file.text.length > maxConfigBytes || names.has(file.name)) return;
       names.add(file.name);
       validated.push({ name: file.name, text: file.text });
     }
     source[field] = validated;
   }
-  if (luaNames.size + (source.companions?.length ?? 0) > maxSourceFiles) return;
+  if (moduleNames.size + (source.companions?.length ?? 0) > maxSourceFiles) return;
 
   if (data.aliases !== undefined) {
     const aliases = record(data.aliases);
@@ -72,7 +72,7 @@ export function readPreviewSource(raw: unknown): ConfigSource | undefined {
     if (entries.length > maxSourceFiles) return;
     const validated: Array<[string, string]> = [];
     for (const [name, filename] of entries) {
-      if (!isModuleName(name) || typeof filename !== 'string' || !luaNames.has(filename)) return;
+      if (!isModuleName(name) || typeof filename !== 'string' || !moduleNames.has(filename)) return;
       validated.push([name, filename]);
     }
     source.aliases = Object.fromEntries(validated);
@@ -80,42 +80,83 @@ export function readPreviewSource(raw: unknown): ConfigSource | undefined {
   return configBytes(source) <= maxConfigBytes ? source : undefined;
 }
 
-function hyprlang(text: string) {
+function normalizeRelative(baseFile: string, target: string) {
+  const clean = target.trim().replace(/^['"]|['"]$/g, '')
+    .replace(/^(?:~|\$HOME)\/\.config\/hypr\//i, '')
+    .replace(/^\.\//, '');
+  if (clean.startsWith('/') || clean.startsWith('~')) {
+    const afterHypr = /\/hypr\/(.+)$/i.exec(clean)?.[1];
+    return afterHypr ?? clean.split('/').at(-1) ?? '';
+  }
+  const baseDir = baseFile.includes('/') ? baseFile.slice(0, baseFile.lastIndexOf('/')) : '';
+  const parts = [...(baseDir ? baseDir.split('/') : []), ...clean.split('/')];
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') { stack.pop(); continue; }
+    stack.push(part);
+  }
+  return stack.join('/');
+}
+
+function hyprlang(source: ConfigSource) {
   const values = new Map<string, unknown>();
   const variables = new Map<string, string>();
   const hardware: HardwareBindings = {};
   const scopes: string[] = [];
-  const expand = (value: string) => value.replace(/\$[\w-]+/g, (name) => variables.get(name) ?? name);
+  const expand = (value: string) => value.replace(/\$\{?([\w-]+)\}?/g, (whole, key: string) => variables.get('$' + key) ?? whole);
+  const files = new Map<string, string>([[source.name ?? 'hyprland.conf', source.text]]);
+  for (const mod of source.modules ?? []) files.set(mod.name, mod.text);
+  const visited = new Set<string>();
 
-  for (const raw of text.split(/\r?\n/)) {
-    const line = (raw.split('#', 1)[0] ?? '').trim();
-    if (/^}[\s,]*$/.test(line)) {
-      scopes.pop();
-      continue;
-    }
-    const section = /^([\w.:-]+)\s*\{$/.exec(line)?.[1];
-    if (section) {
-      scopes.push(section);
-      continue;
-    }
-    const assignment = /^([\w$.:-]+)\s*=\s*(.*)$/.exec(line);
-    const [, name, value] = assignment ?? [];
-    if (!name || value === undefined) continue;
-    if (name.startsWith('$')) variables.set(name, expand(value));
-    else if (!scopes.length && /^bind[el]*$/.test(name)) {
-      const [modifiers, key, dispatcher, ...command] = expand(value).split(',');
-      const hardwareKey = readHardwareKey(key);
-      if (!modifiers?.trim() && hardwareKey) {
-        hardware[hardwareKey] = dispatcher?.trim() === 'exec' ? parseHardwareCommand(command.join(',')) : null;
-      }
-    } else values.set([...scopes, name.replaceAll(':', '.')].join('.'), expand(value));
+  function resolveConf(currentFile: string, rawPath: string): string | undefined {
+    const expanded = expand(rawPath);
+    const norm = normalizeRelative(currentFile, expanded);
+    if (files.has(norm)) return norm;
+    const base = norm.split('/').at(-1) ?? '';
+    const byBase = [...files.keys()].filter(name => (name.split('/').at(-1) ?? '') === base);
+    return byBase.length === 1 ? byBase[0] : undefined;
   }
+
+  function parseFile(filename: string, text: string) {
+    if (visited.has(filename)) return;
+    visited.add(filename);
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.replace(/(?:^|\s)#.*$/, '').trim();
+      if (!line) continue;
+      if (/^}[\s,]*$/.test(line)) {
+        scopes.pop();
+        continue;
+      }
+      const section = /^([\w.:-]+)\s*\{$/.exec(line)?.[1];
+      if (section) {
+        scopes.push(section);
+        continue;
+      }
+      const assignment = /^([\w$.:-]+)\s*=\s*(.*)$/.exec(line);
+      const [, name, value] = assignment ?? [];
+      if (!name || value === undefined) continue;
+      if (name.startsWith('$')) variables.set(name, expand(value));
+      else if (!scopes.length && name === 'source') {
+        const included = resolveConf(filename, value);
+        if (included) parseFile(included, files.get(included)!);
+      } else if (!scopes.length && /^bind[elmr]*$/.test(name)) {
+        const [modifiers, key, dispatcher, ...command] = expand(value).split(',');
+        const hardwareKey = readHardwareKey(key);
+        if (!modifiers?.trim() && hardwareKey) {
+          hardware[hardwareKey] = dispatcher?.trim() === 'exec' ? parseHardwareCommand(command.join(',')) : null;
+        }
+      } else values.set([...scopes, name.replaceAll(':', '.')].join('.'), expand(value));
+    }
+  }
+
+  parseFile(source.name ?? 'hyprland.conf', source.text);
   return { values, hardware };
 }
 
 function parseLua(text: string, onCreateNode?: (node: Node) => void) {
   // luaparse expects byte-valued strings. Keep Unicode outside option names readable.
-  const bytes = new TextEncoder().encode(text);
+  const bytes = utf8Bytes(text);
   let encoded = '';
   for (let offset = 0; offset < bytes.length; offset += 8192) {
     encoded += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
@@ -134,15 +175,30 @@ function moduleStem(name: string) {
 }
 
 function exactModule(name: string, files: SourceFile[]) {
-  const expected = (filename: string) => /\.lua$/i.test(filename) ? filename.replace(/\.lua$/i, '.lua') : filename + '.lua';
-  for (const filename of [expected(name), expected(moduleStem(name))]) {
+  const stripped = name.replace(/\.lua$/i, '');
+  const slashed = stripped.replaceAll('.', '/');
+  const candidates = [
+    stripped + '.lua',
+    slashed + '.lua',
+    slashed + '/init.lua',
+    moduleStem(name) + '.lua',
+  ];
+  for (const filename of candidates) {
     const exact = files.find(file => file.name === filename)
       ?? files.find(file => file.name.replace(/\.lua$/i, '.lua') === filename);
     if (exact) return exact.name;
   }
 }
 
-interface ModuleAlias { name: string; candidates: string[]; selected?: string }
+export interface ModuleAlias { name: string; candidates: string[]; selected?: string }
+
+function collectRequireNames(node: Node, requested: Set<string>) {
+  if (node.type !== 'CallExpression' && node.type !== 'StringCallExpression') return;
+  const argument = node.type === 'CallExpression' ? node.arguments[0] : node.argument;
+  if (node.base.type !== 'Identifier' || node.base.name !== 'require' || argument?.type !== 'StringLiteral') return;
+  const name = argument.value;
+  if (typeof name === 'string' && isModuleName(name)) requested.add(name);
+}
 
 function aliasFor(source: ConfigSource, name: string, files: SourceFile[]): ModuleAlias {
   const prefix = moduleStem(name) + '-';
@@ -159,13 +215,7 @@ export function moduleAliases(source: ConfigSource): ModuleAlias[] {
   const requested = new Set<string>();
   for (const file of files) {
     try {
-      parseLua(file.text, node => {
-        if (node.type !== 'CallExpression' && node.type !== 'StringCallExpression') return;
-        const argument = node.type === 'CallExpression' ? node.arguments[0] : node.argument;
-        if (node.base.type !== 'Identifier' || node.base.name !== 'require' || argument?.type !== 'StringLiteral') return;
-        const name = argument.value;
-        if (typeof name === 'string' && isModuleName(name)) requested.add(name);
-      });
+      parseLua(file.text, node => collectRequireNames(node, requested));
     } catch {
       // The source parser reports syntax diagnostics separately.
     }
@@ -184,6 +234,7 @@ function lua(source: ConfigSource) {
   const files = luaFiles(source);
   const chunks = new Map<string, Chunk>();
   const loaded = new Map<string, LuaValue>();
+  const requested = new Set<string>();
 
   for (const file of files) {
     if (chunks.has(file.name)) {
@@ -191,7 +242,7 @@ function lua(source: ConfigSource) {
       continue;
     }
     try {
-      chunks.set(file.name, parseLua(file.text));
+      chunks.set(file.name, parseLua(file.text, node => collectRequireNames(node, requested)));
     } catch (error) {
       diagnostics.add(`${file.name}: ${error instanceof Error ? error.message : 'Invalid Lua syntax.'}`);
     }
@@ -201,7 +252,7 @@ function lua(source: ConfigSource) {
     for (const [key, value] of table) {
       if (typeof key !== 'string') continue;
       const path = prefix + key;
-      if (path === options.activeBorder.path || path === options.inactiveBorder.path) {
+      if (path === options.activeBorder.path || path === options.inactiveBorder.path || path === options.shadowColor.path) {
         const colors = value instanceof Map ? value.get('colors') : undefined;
         values.set(path, colors instanceof Map ? colors.get(1) : value);
       } else if ((path === options.innerGap.path || path === options.outerGap.path) && value instanceof Map) {
@@ -316,11 +367,12 @@ function lua(source: ConfigSource) {
   const entry = files.find(({ name }) => name === 'hyprland.lua');
   if (entry) read(entry.name);
   else for (const file of files) read(file.name);
-  return { ...fromOptions(values), hardware, error: [...diagnostics].join(' ') };
+  const aliases = [...requested].filter(name => !exactModule(name, files)).map(name => aliasFor(source, name, files));
+  return { ...fromOptions(values), hardware, aliases, error: [...diagnostics].join(' ') };
 }
 
 export function inspectSource(source: ConfigSource) {
   if (source.format === 'lua') return lua(source);
-  const { values, hardware } = hyprlang(source.text);
-  return { ...fromOptions(values), hardware, error: '' };
+  const { values, hardware } = hyprlang(source);
+  return { ...fromOptions(values), hardware, aliases: [] as ModuleAlias[], error: '' };
 }

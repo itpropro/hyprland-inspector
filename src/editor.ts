@@ -3,7 +3,7 @@ const tomlTokens = new RegExp([
   /(?<basicBlock>"""(?:\\[\s\S]|(?!""")[^\\])*(?:"""|(?![\s\S])))/,
   /(?<literalBlock>'''[\s\S]*?(?:'''|(?![\s\S])))/,
   /(?<string>"(?:\\[^\n]|[^"\\\n])*"?|'[^'\n]*'?)/,
-  /#[^\r\n]*/,
+  /(?<comment>#[^\r\n]*)/,
   /(?<boolean>(?<![\w-])(?:true|false)(?![\w-]|[ \t]*=))/,
 ].map((token) => token.source).join('|'), 'gm');
 
@@ -12,8 +12,8 @@ function paintToml(target: HTMLElement, text: string) {
   let offset = 0;
   for (const token of text.matchAll(tomlTokens)) {
     content.append(text.slice(offset, token.index));
-    const { header, basicBlock, literalBlock, string, boolean } = token.groups ?? {};
-    const color = header ? 'h' : basicBlock || literalBlock || string ? 's' : boolean ? 'k' : '';
+    const { header, basicBlock, literalBlock, string, comment, boolean } = token.groups ?? {};
+    const color = header ? 'h' : basicBlock || literalBlock || string ? 's' : comment ? 'c' : boolean ? 'k' : '';
     if (color) {
       const mark = document.createElement('span');
       mark.className = color;

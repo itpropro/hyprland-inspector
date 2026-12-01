@@ -89,3 +89,27 @@ test('rejects file paths and external alias targets in imported preview files', 
   expect(() => read({ companions: [{ name: '../hyprlock.conf', text: '' }] })).toThrow('invalid config source');
   expect(() => read({ aliases: { general: 'general-desktop.lua' } })).toThrow('invalid config source');
 });
+
+test('resolves nested Lua init modules, refresh-rate filenames, and recursive Hyprlang sources', () => {
+  const luaResult = inspectSource({
+    format: 'lua',
+    name: 'hyprland.lua',
+    text: 'local lib = require("hyprland.lib"); require("conf.monitors.2560x1440@120"); hl.config({ decoration = { rounding = lib.round } })',
+    modules: [
+      { name: 'hyprland/lib/init.lua', text: 'return { round = 21 }' },
+      { name: 'conf/monitors/2560x1440@120.lua', text: 'hl.config({ general = { border_size = 4 } })' },
+    ],
+  });
+  expect(luaResult.error).toBe('');
+  expect(luaResult.appearance).toMatchObject({ rounding: 21, borderSize: 4 });
+
+  const confResult = inspectSource({
+    format: 'conf',
+    name: 'hyprland.conf',
+    text: '$dir = $HOME/.config/hypr/sub # folder\nsource = $dir/theme.conf # colors\n',
+    modules: [
+      { name: 'sub/theme.conf', text: 'general {\n  gaps_in = 3, 6\n  col.active_border = rgb(10, 20, 30)\n}\n' },
+    ],
+  });
+  expect(confResult.appearance).toMatchObject({ innerGap: 3, activeBorder: '#0a141e' });
+});

@@ -90,15 +90,58 @@ export function canonicalBindCombo(keys: string) {
     : keys.trim().replace(/\s*\+\s*/g, ' + ');
 }
 
-export function canTriggerBind(keys: string) {
-  return parseCombo(keys) !== undefined;
-}
-
 function observedCombo(event: ModifierFlags, name: string) {
   return [...modifiers.filter(modifier => event[modifier.flag]).map(modifier => modifier.name), name].join(' + ');
 }
 
-function physicalKey(event: KeyboardEvent) {
+const charKeys: Readonly<Record<string, { name: string; shift?: true }>> = {
+  ' ': { name: 'space' },
+  '-': { name: 'minus' }, '_': { name: 'minus', shift: true },
+  '=': { name: 'equal' }, '+': { name: 'equal', shift: true },
+  '[': { name: 'bracketleft' }, '{': { name: 'bracketleft', shift: true },
+  ']': { name: 'bracketright' }, '}': { name: 'bracketright', shift: true },
+  ';': { name: 'semicolon' }, ':': { name: 'semicolon', shift: true },
+  "'": { name: 'apostrophe' }, '"': { name: 'apostrophe', shift: true },
+  '`': { name: 'grave' }, '~': { name: 'grave', shift: true },
+  '\\': { name: 'backslash' }, '|': { name: 'backslash', shift: true },
+  ',': { name: 'comma' }, '<': { name: 'comma', shift: true },
+  '.': { name: 'period' }, '>': { name: 'period', shift: true },
+  '/': { name: 'slash' }, '?': { name: 'slash', shift: true },
+  '!': { name: '1', shift: true }, '@': { name: '2', shift: true },
+  '#': { name: '3', shift: true }, '$': { name: '4', shift: true },
+  '%': { name: '5', shift: true }, '^': { name: '6', shift: true },
+  '&': { name: '7', shift: true }, '*': { name: '8', shift: true },
+  '(': { name: '9', shift: true }, ')': { name: '0', shift: true },
+  '\n': { name: 'Return' }, '\r': { name: 'Return' }, '\t': { name: 'Tab' },
+};
+
+const smartPunctuation: Readonly<Record<string, string>> = {
+  '\u2018': "'", '\u2019': "'", '\u201C': '"', '\u201D': '"', '\u2013': '-', '\u2014': '-',
+};
+
+function charKey(raw: string): { name: string; shift?: true } | undefined {
+  const ch = smartPunctuation[raw] ?? raw;
+  if (ch.length !== 1) return;
+  if (ch >= 'a' && ch <= 'z') return { name: ch.toUpperCase() };
+  if (ch >= 'A' && ch <= 'Z') return { name: ch, shift: true };
+  if (ch >= '0' && ch <= '9') return { name: ch };
+  return charKeys[ch];
+}
+
+function joinCombo(latched: readonly string[], keyName: string, flags?: Partial<ModifierFlags>, impliedShift = false) {
+  const active = modifiers
+    .filter(modifier => latched.includes(modifier.name) || Boolean(flags?.[modifier.flag]) || (impliedShift && modifier.name === 'SHIFT'))
+    .map(modifier => modifier.name);
+  return [...active, keyName].join(' + ');
+}
+
+export function keyComboFromChar(char: string, latched: readonly string[]) {
+  const mapped = charKey(char);
+  if (!mapped) return;
+  return joinCombo(latched, mapped.name, undefined, Boolean(mapped.shift));
+}
+
+function physicalKey(event: Pick<KeyboardEvent, 'code' | 'key'>) {
   const physical = domKeys.get(event.code);
   if (physical) return physical;
   // Some media keys arrive without a standard DOM code.
@@ -106,11 +149,15 @@ function physicalKey(event: KeyboardEvent) {
   if (media && 'extended' in media && media.extended) return media;
 }
 
-export function latchedKeyCombo(event: KeyboardEvent, latched: readonly string[]) {
+export function latchedKeyCombo(event: Pick<KeyboardEvent, 'code' | 'key' | Modifier['flag']>, latched: readonly string[]) {
   const key = physicalKey(event);
-  if (!key) return;
-  return [...modifiers.filter(modifier => latched.includes(modifier.name) || event[modifier.flag])
-    .map(modifier => modifier.name), key.name].join(' + ');
+  if (key) return joinCombo(latched, key.name, event);
+  // Soft keyboards (iOS Safari, Android) often emit empty or "Unidentified" event.code.
+  const byDomName = domKeys.get(event.key);
+  if (byDomName) return joinCombo(latched, byDomName.name, event);
+  if (event.key === 'Esc') return joinCombo(latched, 'Escape', event);
+  const byChar = charKey(event.key);
+  if (byChar) return joinCombo(latched, byChar.name, event, Boolean(byChar.shift));
 }
 
 interface KeyboardLock { lock(): Promise<void>; unlock(): void }
@@ -137,7 +184,7 @@ export function unlockPreviewKeyboard() {
   if (keyboardLock(keyboard)) keyboard.unlock();
 }
 
-export function previewWheelIsInput(event: WheelEvent) {
+function previewWheelIsInput(event: WheelEvent) {
   return event.metaKey || event.ctrlKey || event.altKey;
 }
 

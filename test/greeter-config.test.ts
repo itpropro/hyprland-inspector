@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { greeterSettings } from '../server/greeter-config';
+import { compileGreeterSettings } from '../src/browser-greeter';
 
 test('merges quoted tuigreet options without retaining access to host files or output sizing', () => {
-  const result = greeterSettings({
+  const result = compileGreeterSettings({
     toml: `
       [general]
       debug = true
@@ -24,18 +24,18 @@ test('merges quoted tuigreet options without retaining access to host files or o
     command: `/bin/tuigreet --greeting="Ready; set" --time --remember -c 'start-hyprland -- --my-flag' -d /host/debug --sessions /host/custom -x /host/custom --theme 'greet=cyan;border=blue'`,
   });
 
-  expect(result).toEqual({
-    config: {
-      display: { greeting: 'Ready; set', issue: false, show_time: true },
-      session: { command: 'start-hyprland -- --my-flag', sessions_dirs: [], xsessions_dirs: [] },
-      background: { kind: 'doom' },
-      remember: { username: true },
-    },
-    theme: 'greet=cyan;border=blue',
+  expect(result.config).toEqual({
+    display: { greeting: 'Ready; set', issue: false, show_time: true },
+    session: { command: 'start-hyprland -- --my-flag', sessions_dirs: [], xsessions_dirs: [] },
+    background: { kind: 'doom' },
+    remember: { username: true },
   });
+  expect(result.theme).toBe('greet=cyan;border=blue');
+  expect(result.toml).toContain('greeting = "Ready; set"');
 });
 
-test('rejects shell operators and options outside the greeter interface', () => {
-  expect(() => greeterSettings({ toml: '', command: 'tuigreet --time && echo hello' })).toThrow('without shell operators');
-  expect(() => greeterSettings({ toml: '', command: 'tuigreet --list-outputs' })).toThrow('Unsupported tuigreet option');
+test('reports TOML syntax line numbers and rejects shell operators or unknown options', () => {
+  expect(() => compileGreeterSettings({ toml: '[display]\ngreeting = "unclosed', command: '' })).toThrow('Line 2:');
+  expect(() => compileGreeterSettings({ toml: '', command: 'tuigreet --time && echo hello' })).toThrow('without shell operators');
+  expect(() => compileGreeterSettings({ toml: '', command: 'tuigreet --list-outputs' })).toThrow('Unsupported tuigreet option');
 });

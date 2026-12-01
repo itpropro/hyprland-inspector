@@ -1,5 +1,3 @@
-import { record } from './appearance';
-
 export const hardwareKeys = [
   'XF86MonBrightnessUp', 'XF86MonBrightnessDown',
   'XF86AudioRaiseVolume', 'XF86AudioLowerVolume', 'XF86AudioMute', 'XF86AudioMicMute',
@@ -15,37 +13,6 @@ export function readHardwareKey(raw: unknown): HardwareKey | undefined {
   if (typeof raw !== 'string') return;
   const key = raw.trim().toLowerCase();
   return hardwareKeys.find((name) => name.toLowerCase() === key);
-}
-
-export function readHardwareAction(raw: unknown): HardwareAction | undefined {
-  const action = record(raw);
-  if (!action) return;
-  const { kind, value, limit } = action;
-  if (kind === 'mute' || kind === 'mic-mute') {
-    if (typeof value === 'boolean' || value === 'toggle') return { kind, value };
-    return;
-  }
-  if (kind !== 'set-brightness' && kind !== 'adjust-brightness' && kind !== 'set-volume' && kind !== 'adjust-volume') return;
-  const minimum = kind.startsWith('adjust-') ? -100 : 0;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum || value > 100) return;
-  if (limit === undefined) return { kind, value };
-  if (kind.endsWith('-volume') && typeof limit === 'number' && Number.isFinite(limit) && limit >= 0 && limit <= 100) {
-    return { kind, value, limit };
-  }
-}
-
-export function readHardwareBindings(raw: unknown): HardwareBindings | undefined {
-  const entries = record(raw);
-  if (!entries) return;
-  const bindings: HardwareBindings = {};
-  for (const [name, value] of Object.entries(entries)) {
-    const key = readHardwareKey(name);
-    if (!key || key !== name) return;
-    const action = value === null ? null : readHardwareAction(value);
-    if (action === undefined) return;
-    bindings[key] = action;
-  }
-  return bindings;
 }
 
 const brightnessCommand = /^brightnessctl(?:[ \t]+(?:-q|--quiet|-m|--machine-readable|-c[ \t]+backlight|--class=backlight))*[ \t]+(?:s|set)[ \t]+(?<amount>[^\s]+)$/;

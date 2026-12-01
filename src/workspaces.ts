@@ -6,7 +6,7 @@ export const workspaceLayouts = {
   scrolling: 'Scrolling',
   monocle: 'Monocle',
 } as const;
-type WorkspaceLayout = keyof typeof workspaceLayouts;
+export type WorkspaceLayout = keyof typeof workspaceLayouts;
 
 export interface Workspace {
   selector: string;
