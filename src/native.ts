@@ -1,4 +1,4 @@
-import type { BootProgress, ExecOptions, KernelHandle, MemoryFs, PtyEnd, SpawnOptions, Subprocess } from 'unkernel/web';
+import type { BootProgress, ExecOptions, InstanceStats, KernelHandle, MemoryFs, PtyEnd, SpawnOptions, Subprocess } from 'unkernel/web';
 import { appearanceDiffLua, appearanceLua, record, type Appearance } from './appearance';
 import { wireBindInput, type BindInputObserver } from './bind-keys';
 import { prepareBrowserGreeter } from './browser-greeter';
@@ -13,6 +13,7 @@ import type { HardwareControl, HardwareState, NativeOutput } from './native-sett
 import type { PreviewMessage } from './preview-events';
 import { createPreviewHardware, safeLockStyle } from './preview-source';
 import { waybarAsset, waybarDefaults } from './status-bars';
+import { bootSnapshotKey, clearBootSnapshots, loadBootSnapshot, saveBootSnapshot, supportsOpfsSnapshots, type BootSnapshotInfo } from './vm-snapshot';
 import type { WallpaperFitMode } from './wallpaper';
 import type { WaybarPreview } from './waybar-config';
 import { workspaceRulesLua, type WorkspaceRule } from './workspaces';
@@ -221,19 +222,34 @@ function reportKernelProgress(progress: BootProgress, stage: BootObserver['stage
   if (progress.stage === 'start') stage('linux', 'Linux kernel started. Waiting for Debian.');
 }
 
+export interface GuestDiagnostics {
+  boot: BootSnapshotInfo;
+  memoryMiB: number;
+  stats: InstanceStats;
+}
+
+let bootSnapshotGeneration = 0;
+let activeBootInfo: BootSnapshotInfo | undefined;
+
 async function bootKernel(output: NativeOutput) {
+  const bootStart = performance.now();
   const sdk = await loadSdk();
-  const { autoMemoryMiB, createKernel, domCodeToLinux, MemoryFs, webCpuBlocker } = sdk;
+  const { autoMemoryMiB, createKernel, decodeSnapshot, domCodeToLinux, encodeSnapshot, MemoryFs, webCpuBlocker } = sdk;
   const cpus = desiredCpus(!webCpuBlocker({ worker: true }));
   const memoryMiB = Math.min(768, Math.max(512, autoMemoryMiB().mib));
-  const kernel = await compileKernel(cpus, emitBootStage);
+  const kernelFile = cpus > 1 ? GUEST_KERNEL_SMP : GUEST_KERNEL_UP;
+  const snapKey = bootSnapshotKey(GUEST_IMAGE_VERSION, kernelFile, cpus, memoryMiB);
+  const [kernel, cachedSnapshot] = await Promise.all([
+    compileKernel(cpus, emitBootStage),
+    loadBootSnapshot(snapKey, decodeSnapshot),
+  ]);
 
   const decoder = new TextDecoder();
   let partial = '';
   let kernelLines: string[] = [];
-  const vm = await createKernel({
+  const baseKernelOptions = {
     kernel,
-    worker: true,
+    worker: true as const,
     cpus,
     distro: guestDistroUrl(),
     memoryMiB,
@@ -252,15 +268,72 @@ async function bootKernel(output: NativeOutput) {
       kernelLines = [...kernelLines, ...next.map(line => line.trimEnd().slice(0, 220))].slice(-6);
       emitBootOutput(kernelLines);
     },
-  });
+  };
+
+  let vm: KernelHandle | undefined;
+  let restoredFromSnapshot = false;
+  const bootInfo: BootSnapshotInfo = {
+    mode: 'cold',
+    bootMs: 0,
+    snapshotState: supportsOpfsSnapshots() ? 'none' : 'unsupported',
+  };
+  activeBootInfo = bootInfo;
+
+  if (cachedSnapshot) {
+    emitBootStage('linux', 'Restoring Linux from cached snapshot.');
+    try {
+      vm = await createKernel({ ...baseKernelOptions, restore: cachedSnapshot.snapshot, transferRestore: true });
+      restoredFromSnapshot = true;
+      bootInfo.mode = 'snapshot';
+      bootInfo.snapshotBytes = cachedSnapshot.compressedBytes;
+      bootInfo.snapshotState = 'cached';
+    } catch (error) {
+      console.warn('Boot snapshot restore failed; falling back to cold boot.', error);
+      partial = '';
+      kernelLines = [];
+      void clearBootSnapshots();
+    }
+  }
+
+  if (!vm) {
+    vm = await createKernel(baseKernelOptions);
+  }
 
   try {
-    emitBootStage('desktop', `Preparing input devices and seatd (${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}).`);
     const liveFs: MemoryFs = new MemoryFs();
-    await Promise.all([
-      checked(vm, '/usr/local/bin/inspector-ipc', ['init'], { user: 'root' }),
-      vm.mount(liveMount, liveFs),
-    ]);
+    if (restoredFromSnapshot) {
+      emitBootStage('desktop', `Restored seatd and input devices (${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}).`);
+      await vm.mount(liveMount, liveFs);
+    } else {
+      emitBootStage('desktop', `Preparing input devices and seatd (${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}).`);
+      await checked(vm, '/usr/local/bin/inspector-ipc', ['init'], { user: 'root' });
+      if (supportsOpfsSnapshots()) {
+        try {
+          const saveGen = bootSnapshotGeneration;
+          const snap = await vm.snapshot({ dropCaches: true });
+          const encoded = encodeSnapshot(snap);
+          if (saveGen === bootSnapshotGeneration) {
+            bootInfo.snapshotState = 'saving';
+            void saveBootSnapshot(snapKey, encoded).then(bytes => {
+              if (saveGen !== bootSnapshotGeneration) {
+                void clearBootSnapshots();
+                return;
+              }
+              if (bytes !== undefined) {
+                bootInfo.snapshotBytes = bytes;
+                bootInfo.snapshotState = 'cached';
+              } else {
+                bootInfo.snapshotState = 'none';
+              }
+            });
+          }
+        } catch {
+          bootInfo.snapshotState = 'none';
+        }
+      }
+      await vm.mount(liveMount, liveFs);
+    }
+    bootInfo.bootMs = Math.round(performance.now() - bootStart);
 
     const exec = (file: string, args: string[], options?: ExecOptions) =>
       vm.exec(file, args, { signal: AbortSignal.timeout(30_000), ...options, encoding: 'utf8', env: { ...settings, ...options?.env } });
@@ -271,13 +344,22 @@ async function bootKernel(output: NativeOutput) {
       }
       await checked(vm, 'sh', ['-ec', 'umask 077; cat > "$1"', 'write', path], { input });
     };
-    return { vm, liveFs, domCodeToLinux, exec, write };
+    return { vm, liveFs, domCodeToLinux, exec, write, bootInfo };
   } catch (error) {
     vm.stop();
     throw error;
   } finally {
     activeBootObserver = undefined;
   }
+}
+
+export async function clearBootCache() {
+  bootSnapshotGeneration++;
+  if (activeBootInfo) {
+    activeBootInfo.snapshotBytes = undefined;
+    activeBootInfo.snapshotState = supportsOpfsSnapshots() ? 'none' : 'unsupported';
+  }
+  await clearBootSnapshots();
 }
 
 let guest: ReturnType<typeof bootKernel> | undefined;
@@ -1030,6 +1112,13 @@ ${symbolFallback}
         throw new Error('The greeter did not open a window.');
       },
       closeGreeter,
+      stats(): GuestDiagnostics {
+        return {
+          boot: { ...session.bootInfo },
+          memoryMiB: vm.memoryMiB,
+          stats: vm.stats(),
+        };
+      },
       close,
     };
   } catch (error) {

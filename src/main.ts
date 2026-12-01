@@ -10,7 +10,7 @@ import { wireFullscreen } from './fullscreen';
 import { type GreeterSource } from './greeter-config';
 import { wireGreeterPanel } from './greeter-panel';
 import type { HardwareAction, HardwareBindings } from './hardware';
-import { canStartNative, checkGreeter, monitorLua, openNative, prewarmGuest, prewarmRuntime, prewarmWaybar, type BootStep } from './native';
+import { canStartNative, checkGreeter, clearBootCache, monitorLua, openNative, prewarmGuest, prewarmRuntime, prewarmWaybar, type BootStep } from './native';
 import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeOutput, type HardwareControl, type HardwareState, type NativeOutput } from './native-settings';
 import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
 import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, stripRemoteHashParams, withRemoteHashSession, type RemoteRef } from './remote-import';
@@ -363,6 +363,8 @@ function setView(view: Tab) {
     resetControlsScroll = false;
     controls.scrollTop = 0;
   }
+  if (view === 'session') renderGuestStats();
+  syncStatsTimer();
   if (changed && phone.matches && !fullscreen && window.scrollY > 0) {
     window.scrollTo(0, Math.min(window.scrollY, appbar.offsetHeight));
   }
@@ -1351,6 +1353,7 @@ async function resetToDefaults() {
     removeStorage(wallpaperStorageKey);
     removeStorage(zoomStorageKey, sessionStorage);
     removeStorage(stageControlsStorageKey, sessionStorage);
+    await clearBootCache();
     clearTimeout(solidWallpaperTimer);
     wallpaperRevision++;
     wallpaperConfig = { ...defaultWallpaper };
@@ -2019,6 +2022,70 @@ function syncKeyboardCapture() {
   });
 }
 
+const sessionGuestStats = element('session-guest-stats');
+const clearBootSnapshotButton = element<HTMLButtonElement>('clear-boot-snapshot');
+let statsTimer: number | undefined;
+
+function formatBytes(bytes: number) {
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function formatDurationMs(ms: number) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return hours > 0
+    ? `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+    : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function renderGuestStats() {
+  if (!native) {
+    sessionGuestStats.hidden = true;
+    clearBootSnapshotButton.hidden = true;
+    return;
+  }
+  sessionGuestStats.hidden = false;
+  const diag = native.stats();
+  const { boot, memoryMiB, stats } = diag;
+  const bootSec = (boot.bootMs / 1000).toFixed(2);
+  element('stat-boot').textContent = `${boot.mode === 'snapshot' ? 'Snapshot' : 'Cold'} (${bootSec} s)`;
+  element('stat-snapshot').textContent = boot.snapshotState === 'cached'
+    ? (boot.snapshotBytes ? `Cached (${formatBytes(boot.snapshotBytes)})` : 'Cached')
+    : boot.snapshotState === 'saving' ? 'Saving…'
+      : boot.snapshotState === 'unsupported' ? 'Unavailable' : 'Not cached';
+  clearBootSnapshotButton.hidden = boot.snapshotState !== 'cached';
+  element('stat-compute').textContent = `${stats.cpus} ${stats.cpus === 1 ? 'CPU' : 'CPUs'} · ${memoryMiB} MiB`;
+  element('stat-uptime').textContent = formatDurationMs(stats.uptimeMs);
+  element('stat-block').textContent = `${formatBytes(stats.block.bytesRead)} (${stats.block.reads})`;
+  element('stat-jit').textContent = stats.jit.enabled
+    ? `${stats.jit.compiled} blocks (${stats.jit.live} live)`
+    : 'Interpreter';
+  element('stat-vsock').textContent = stats.vsock
+    ? `${formatBytes(stats.vsock.bytesIn)} in · ${formatBytes(stats.vsock.bytesOut)} out`
+    : 'Off';
+}
+
+function syncStatsTimer() {
+  const active = tab === 'session' && Boolean(native);
+  if (active && statsTimer === undefined) {
+    statsTimer = window.setInterval(renderGuestStats, 1000);
+  } else if (!active && statsTimer !== undefined) {
+    clearInterval(statsTimer);
+    statsTimer = undefined;
+  }
+}
+
+clearBootSnapshotButton.addEventListener('click', () => {
+  void clearBootCache().then(() => {
+    renderGuestStats();
+    say('Boot snapshot cleared.');
+  }, report);
+});
+
 function renderSession() {
   const running = Boolean(native);
   bootConsole.hidden = !sessionStarting;
@@ -2046,6 +2113,8 @@ function renderSession() {
     clearTimeout(osdTimer);
     displayPopover.hidePopover();
   }
+  renderGuestStats();
+  syncStatsTimer();
   bindsPanel.setAvailable(running);
   syncStageSubmap();
   syncKeyboardCapture();

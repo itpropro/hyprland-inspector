@@ -351,6 +351,21 @@
             <select id="status-bar" aria-describedby="status-bar-loading"><option value="">Off</option></select>
             <p id="status-bar-loading" class="note" role="status" hidden></p>
           </div>
+          <div id="session-guest-stats" class="group" hidden>
+            <div class="heading-row">
+              <h2>Guest</h2>
+              <button id="clear-boot-snapshot" type="button" class="btn ghost compact" hidden>Clear snapshot</button>
+            </div>
+            <dl class="session-stats">
+              <dt>Boot</dt><dd id="stat-boot">—</dd>
+              <dt>Snapshot</dt><dd id="stat-snapshot">—</dd>
+              <dt>Compute</dt><dd id="stat-compute">—</dd>
+              <dt>Uptime</dt><dd id="stat-uptime">—</dd>
+              <dt>Image reads</dt><dd id="stat-block">—</dd>
+              <dt>JIT</dt><dd id="stat-jit">—</dd>
+              <dt>IPC</dt><dd id="stat-vsock">—</dd>
+            </dl>
+          </div>
           <div id="phone-hardware-group" class="group phone-session-control" hidden>
             <h2>Hardware</h2>
             <div id="phone-hardware"></div>
