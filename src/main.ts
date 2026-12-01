@@ -10,7 +10,7 @@ import { wireFullscreen } from './fullscreen';
 import { type GreeterSource } from './greeter-config';
 import { wireGreeterPanel } from './greeter-panel';
 import type { HardwareAction, HardwareBindings } from './hardware';
-import { canStartNative, checkGreeter, monitorLua, openNative, prewarmRuntime, type BootStep } from './native';
+import { canStartNative, checkGreeter, monitorLua, openNative, prewarmGuest, prewarmRuntime, prewarmWaybar, type BootStep } from './native';
 import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeOutput, type HardwareControl, type HardwareState, type NativeOutput } from './native-settings';
 import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
 import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, type RemoteRef } from './remote-import';
@@ -190,7 +190,9 @@ let remoteLoading = false;
 let remoteShareHash: string | undefined;
 let appliedHash = location.hash;
 let shareRevision = 0;
-let applyTimer: ReturnType<typeof setTimeout> | undefined;
+let applyInFlight = false;
+let applyPending = false;
+let sourceTextDirty = false;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let osdTimer: ReturnType<typeof setTimeout> | undefined;
 let controlsIdleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -349,6 +351,7 @@ function setView(view: Tab) {
     button.tabIndex = name === view ? 0 : -1;
     element(`${name}-panel`).hidden = name !== view;
   }
+  if (view === 'source' && sourceTextDirty) syncSourceText();
   if (view === 'appearance' && resetControlsScroll) {
     resetControlsScroll = false;
     controls.scrollTop = 0;
@@ -454,7 +457,7 @@ function buildControl(key: AppearanceKey) {
       }
       clearRemoteLink();
       setOption(appearance, key, select.value);
-      update();
+      update(true, key);
     });
     input = select;
     label.append(name, select);
@@ -485,7 +488,7 @@ function buildControl(key: AppearanceKey) {
     field.addEventListener('input', () => {
       clearRemoteLink();
       setOption(appearance, key, field.type === 'checkbox' ? field.checked : field.value);
-      update();
+      update(true, key);
     });
     input = field;
   }
@@ -695,25 +698,67 @@ function isControlDisabled(key: AppearanceKey) {
   return false;
 }
 
-function update(publishNative = true) {
-  for (const [key, { input, output }] of inputs) {
-    const value = appearance[key];
-    if (input instanceof HTMLInputElement && typeof value === 'boolean') input.checked = value;
-    else input.value = String(value);
-    if (input instanceof HTMLInputElement && input.type === 'range') paintSlider(input);
-    if (output) output.value = formatOptionValue(key, value);
-    input.disabled = isControlDisabled(key);
-  }
-  syncTilingStrategy();
-  disableWithFocus(reset, sessionStarting || remoteLoading || isAppearanceBaseline(), element('appearance-tab'));
-  syncSourceText();
-  if (publishNative) appearanceOverridden = true;
-  clearTimeout(applyTimer);
+const dependentControls: Partial<Record<AppearanceKey, readonly AppearanceKey[]>> = {
+  blur: ['blurSize', 'blurPasses', 'blurVibrancy'],
+  dimInactive: ['dimStrength'],
+  shadow: ['shadowRange', 'shadowRenderPower', 'shadowSharp', 'shadowColor'],
+  animations: ['animateManualResizes'],
+};
+
+function syncControl(key: AppearanceKey) {
+  const control = inputs.get(key);
+  if (!control) return;
+  const { input, output } = control;
+  const value = appearance[key];
+  if (input instanceof HTMLInputElement && typeof value === 'boolean') input.checked = value;
+  else input.value = String(value);
+  if (input instanceof HTMLInputElement && input.type === 'range') paintSlider(input);
+  if (output) output.value = formatOptionValue(key, value);
+  input.disabled = isControlDisabled(key);
+}
+
+function cancelPendingApply() {
+  applyPending = false;
+}
+
+function flushAppearanceApply() {
   const desktop = native;
-  if (desktop && publishNative) {
-    applyTimer = setTimeout(() => {
-      void desktop.apply({ ...appearance }, bindings).catch((error: unknown) => { if (native === desktop) report(error); });
-    }, 24);
+  if (!desktop || applyInFlight) {
+    if (desktop) applyPending = true;
+    return;
+  }
+  applyInFlight = true;
+  applyPending = false;
+  const next = { ...appearance };
+  const nextBindings = bindings;
+  void desktop.apply(next, nextBindings).catch((error: unknown) => {
+    if (native === desktop) report(error);
+  }).finally(() => {
+    applyInFlight = false;
+    if (applyPending && native === desktop) flushAppearanceApply();
+  });
+}
+
+function update(publishNative = true, changedKey?: AppearanceKey) {
+  if (changedKey) {
+    syncControl(changedKey);
+    const dependents = dependentControls[changedKey];
+    if (dependents) {
+      for (const dep of dependents) syncControl(dep);
+    }
+    if (changedKey === 'layout' || changedKey === 'masterOrientation' || changedKey === 'scrollingDirection') {
+      syncTilingStrategy();
+    }
+  } else {
+    for (const key of inputs.keys()) syncControl(key);
+    syncTilingStrategy();
+  }
+  disableWithFocus(reset, sessionStarting || remoteLoading || isAppearanceBaseline(), element('appearance-tab'));
+  if (tab === 'source' || sourceDialog.open) syncSourceText();
+  else sourceTextDirty = true;
+  if (publishNative) {
+    appearanceOverridden = true;
+    flushAppearanceApply();
   }
 }
 
@@ -759,6 +804,7 @@ function previewSettingsText() {
 }
 
 function syncSourceText(force = false) {
+  sourceTextDirty = false;
   if (!sourceFile.value) return;
   const selected = selectedSourceFile();
   const waybar = waybarFilename();
@@ -902,7 +948,7 @@ async function reloadNativeSource(
   const desktop = native;
   if (!desktop) return;
   if (nativeActionPending || greeterPanel.pending) throw new Error('Wait for the preview to finish its current action.');
-  clearTimeout(applyTimer);
+  cancelPendingApply();
   nativeActionPending = true;
   updateNativeActions();
   setStageBusy(busyLabel);
@@ -923,7 +969,7 @@ async function restartHyprland() {
   if (!desktop) return;
   if (nativeActionPending || greeterPanel.pending) throw new Error('Wait for the preview to finish its current action.');
   const hasApplied = Boolean(appliedSource.text.trim() || appliedSource.modules?.length || appliedSource.companions?.length);
-  clearTimeout(applyTimer);
+  cancelPendingApply();
   nativeActionPending = true;
   updateNativeActions();
   setStageBusy('Restarting Hyprland…');
@@ -945,7 +991,7 @@ async function restartHyprland() {
 async function resetToDefaults() {
   if (isBusy()) return;
   if (!window.confirm('Reset the preview and restore built-in defaults? Unapplied edits, display settings, status bar, and greeter configuration will be cleared.')) return;
-  clearTimeout(applyTimer);
+  cancelPendingApply();
   nativeActionPending = true;
   updateNativeActions();
   setStageBusy('Restoring defaults…');
@@ -1071,6 +1117,7 @@ function showSelectedSource() {
 sourceFile.addEventListener('change', showSelectedSource);
 
 function jumpToSource({ file, line }: PreviewLocation) {
+  if (sourceTextDirty) syncSourceText();
   const selection = file === mainFilename() ? '@main' : file;
   if (sourceFile.value !== selection && Array.from(sourceFile.options).some(option => option.value === selection)) {
     sourceFile.value = selection;
@@ -1174,6 +1221,7 @@ revertSourceButton.addEventListener('click', () => {
 const sourceHome = document.createComment('Source panel');
 sourcePanel.before(sourceHome);
 expandSource.addEventListener('click', () => {
+  if (sourceTextDirty) syncSourceText();
   const scroll = { top: sourceText.scrollTop, left: sourceText.scrollLeft };
   sourceDialog.append(sourcePanel);
   sourceDialog.showModal();
@@ -1700,7 +1748,7 @@ function stopSession(message = '') {
   nativeViewport.hidden = true;
   locked = greeterRunning = false;
   showPreviewReport(undefined);
-  clearTimeout(applyTimer);
+  cancelPendingApply();
   renderSession();
   say('');
 }
@@ -1722,7 +1770,10 @@ async function applyWaybar(source: WaybarSource, fonts: typeof noWaybarFonts) {
   const next = { files: compiled.files, fonts };
   if (hasWaybar) {
     if (native) await chooseWaybar(true, next);
-    else waybarPreferred = true;
+    else {
+      waybarPreferred = true;
+      prewarmWaybar();
+    }
   }
   appliedWaybar = structuredClone(source);
   waybarSource = structuredClone(source);
@@ -2275,6 +2326,10 @@ async function loadHash() {
 const initialSession = coiReloading.then(async reloading => {
   if (reloading) return;
   prewarmRuntime();
+  if (previewAvailable) {
+    prewarmGuest(previewOutput);
+    if (waybarPreferred) prewarmWaybar();
+  }
   await loadHash();
   if (previewAvailable) return runNativeAction(startNative);
 });

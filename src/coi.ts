@@ -4,6 +4,9 @@ const reloadKey = 'hyprland-inspector-coi';
 export async function ensureCrossOriginIsolation(): Promise<boolean> {
   if (window.crossOriginIsolated) {
     try { sessionStorage.removeItem(reloadKey); } catch {}
+    if (window.isSecureContext && 'serviceWorker' in navigator && !navigator.serviceWorker.controller) {
+      void navigator.serviceWorker.register(new URL('./coi-sw.js', document.baseURI), { scope: './' }).catch(() => {});
+    }
     return false;
   }
   if (!window.isSecureContext || !('serviceWorker' in navigator)) return false;

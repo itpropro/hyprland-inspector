@@ -336,20 +336,25 @@ export function fromOptions(values: ReadonlyMap<string, unknown>) {
   return { appearance, found };
 }
 
-export function appearanceLua(appearance: Appearance) {
-  const values = keys.map((key) => {
-    const spec = options[key];
-    const value = appearance[key];
-    let literal: string | number | boolean;
-    if (spec.kind === 'color') {
-      const hex = String(value).slice(1);
-      literal = 'alpha' in spec ? JSON.stringify(`rgba(${hex}${spec.alpha})`) : JSON.stringify(`rgb(${hex})`);
-    } else if (typeof value === 'string') {
-      literal = JSON.stringify(value);
-    } else {
-      literal = value;
-    }
-    return `  ["${spec.path}"] = ${literal},`;
-  });
-  return `hl.config({\n${values.join('\n')}\n})`;
+function formatOptionLua(key: AppearanceKey, value: Appearance[AppearanceKey]) {
+  const spec = options[key];
+  let literal: string | number | boolean;
+  if (spec.kind === 'color') {
+    const hex = String(value).slice(1);
+    literal = 'alpha' in spec ? JSON.stringify(`rgba(${hex}${spec.alpha})`) : JSON.stringify(`rgb(${hex})`);
+  } else if (typeof value === 'string') {
+    literal = JSON.stringify(value);
+  } else {
+    literal = value;
+  }
+  return `  ["${spec.path}"] = ${literal},`;
+}
+
+export function appearanceLua(appearance: Appearance, subset: readonly AppearanceKey[] = keys) {
+  if (!subset.length) return '';
+  return `hl.config({\n${subset.map(key => formatOptionLua(key, appearance[key])).join('\n')}\n})`;
+}
+
+export function appearanceDiffLua(previous: Appearance, next: Appearance) {
+  return appearanceLua(next, keys.filter(key => previous[key] !== next[key]));
 }

@@ -172,6 +172,8 @@ const rawHtml = await Bun.file(new URL('src/index.html', root)).text();
 const preloads = [
   `<link rel="modulepreload" href="./unkernel/web.mjs">`,
   `<link rel="modulepreload" href="./unkernel/_chunks/core.mjs">`,
+  `<link rel="modulepreload" href="./unkernel/virgl.mjs">`,
+  `<link rel="preload" href="./unkernel/virgl.wasm" as="fetch" crossorigin>`,
 ].join('\n  ');
 const html = rawHtml
   .replace('./style.css', `./${cssName}`)

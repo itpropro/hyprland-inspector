@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { appearanceLua, defaults, keys } from '../src/appearance';
+import { appearanceDiffLua, appearanceLua, defaults, keys } from '../src/appearance';
 import { inspectSource } from '../src/config';
 import { examples } from '../src/examples';
 import { fromHash, makeLink, readSnapshot } from '../src/share';
@@ -162,4 +162,13 @@ test('every built-in example parses cleanly and matches its declared settings', 
       }
     }
   }
+});
+
+test('appearanceDiffLua emits only changed keys and returns empty string when unchanged', () => {
+  expect(appearanceDiffLua(defaults, { ...defaults })).toBe('');
+  const diff = appearanceDiffLua(defaults, { ...defaults, activeOpacity: 0.75, borderSize: 3 });
+  expect(diff).toContain('["decoration.active_opacity"] = 0.75');
+  expect(diff).toContain('["general.border_size"] = 3');
+  expect(diff).not.toContain('decoration.blur.enabled');
+  expect(diff).not.toContain('general.col.active_border');
 });

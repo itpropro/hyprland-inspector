@@ -1,5 +1,5 @@
 import type { BootProgress, ExecOptions, KernelHandle, MemoryFs, PtyEnd, SpawnOptions, Subprocess } from 'unkernel/web';
-import { appearanceLua, record, type Appearance } from './appearance';
+import { appearanceDiffLua, appearanceLua, record, type Appearance } from './appearance';
 import { wireBindInput, type BindInputObserver } from './bind-keys';
 import { prepareBrowserGreeter } from './browser-greeter';
 import { stageBrowserSource, watchBrowserSource } from './browser-source';
@@ -42,6 +42,7 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 let cachedSdk: Promise<typeof import('unkernel/web')> | undefined;
 let cachedPrelude: Promise<string> | undefined;
 let cachedKernel: { cpus: number; promise: Promise<WebAssembly.Module> } | undefined;
+let cachedWaybarTar: Promise<Uint8Array> | undefined;
 
 function loadSdk() {
   return (cachedSdk ??= import('unkernel/web'));
@@ -52,6 +53,59 @@ function loadPrelude() {
     if (!response.ok) throw new Error('Preview Lua prelude is unavailable.');
     return response.text();
   }));
+}
+
+function loadWaybarTar(): Promise<Uint8Array> {
+  const path = waybarAsset();
+  if (!path) return Promise.reject(new Error(waybarDefaults.label + ' is unavailable in this build.'));
+  if (cachedWaybarTar) return cachedWaybarTar;
+  const promise = fetch(asset(path)).then(async response => {
+    if (!response.ok || !response.body) throw new Error(waybarDefaults.label + ' could not be downloaded.');
+    // Decompress gzip in the browser natively instead of burning emulated guest CPU on gunzip.
+    return new Uint8Array(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  });
+  cachedWaybarTar = promise;
+  promise.catch(() => { if (cachedWaybarTar === promise) cachedWaybarTar = undefined; });
+  return promise;
+}
+
+export function extractTarToMemoryFs(fs: MemoryFs, root: string, tar: Uint8Array) {
+  const decoder = new TextDecoder();
+  const base = root.replace(/\/+$/, '');
+  const dirs = new Set<string>();
+  const ensureDir = (dir: string, mode = 0o755) => {
+    if (!dir || dirs.has(dir)) return;
+    fs.mkdirp(dir, { mode });
+    dirs.add(dir);
+  };
+  ensureDir(base, 0o755);
+  let off = 0;
+  while (off + 512 <= tar.length) {
+    const hdr = tar.subarray(off, off + 512);
+    let empty = true;
+    for (let i = 0; i < 512; i++) {
+      if (hdr[i] !== 0) { empty = false; break; }
+    }
+    if (empty) break;
+    const rawName = decoder.decode(hdr.subarray(0, 100)).replace(/\0.*$/, '');
+    const prefix = decoder.decode(hdr.subarray(345, 500)).replace(/\0.*$/, '');
+    const name = (prefix ? `${prefix}/${rawName}` : rawName).replace(/^\.?\//, '').replace(/\/+$/, '');
+    const mode = Number.parseInt(decoder.decode(hdr.subarray(100, 108)).replace(/\0.*$/, '').trim(), 8) || 0o644;
+    const size = Number.parseInt(decoder.decode(hdr.subarray(124, 136)).replace(/\0.*$/, '').trim(), 8) || 0;
+    const type = hdr[156];
+    off += 512;
+    const data = tar.subarray(off, off + size);
+    off += Math.ceil(size / 512) * 512;
+    if (!name || name.startsWith('/') || name.split('/').includes('..')) continue;
+    const full = `${base}/${name}`;
+    if (type === 53) {
+      ensureDir(full, mode || 0o755);
+    } else if (type === 0 || type === 48) {
+      const slash = full.lastIndexOf('/');
+      if (slash > 0) ensureDir(full.slice(0, slash), 0o755);
+      fs.writeFile(full, data, { mode });
+    }
+  }
 }
 
 function desiredCpus(sharedMemory: boolean) {
@@ -92,7 +146,19 @@ async function compileKernel(cpus: number, stage?: BootObserver['stage']): Promi
 export function prewarmRuntime() {
   if (!canStartNative()) return;
   void loadPrelude().catch(() => {});
-  void loadSdk().then(sdk => compileKernel(desiredCpus(sdk.sharedMemoryAvailable()))).catch(() => {});
+  void loadSdk().then(sdk => compileKernel(desiredCpus(sdk.sharedMemoryAvailable()), emitBootStage)).catch(() => {});
+}
+
+/** Boot the Linux guest early so remote config fetches overlap with kernel startup. */
+export function prewarmGuest(output: NativeOutput) {
+  if (!canStartNative()) return;
+  void getGuest(output).catch(() => {});
+}
+
+/** Download and decompress the Waybar archive while the desktop boots. */
+export function prewarmWaybar() {
+  if (!waybarAsset() || !canStartNative()) return;
+  void loadWaybarTar().catch(() => {});
 }
 
 export function canStartNative() {
@@ -113,7 +179,7 @@ async function checked(vm: KernelHandle, file: string, args: string[], options?:
   return reply.stdout;
 }
 
-async function stopProcess(process?: Subprocess, signal = 'SIGTERM', grace = 2500) {
+async function stopProcess(process?: Subprocess, signal = 'SIGKILL', grace = 300) {
   if (!process) return;
   process.kill(signal);
   const result = await Promise.race([process.ended, delay(grace)]);
@@ -134,18 +200,31 @@ type BootObserver = {
   output(lines: string[]): void;
 };
 
+let activeBootObserver: BootObserver | undefined;
+let lastBootStage: { step: BootStep; detail: string } | undefined;
+let lastBootLines: string[] = [];
+
+function emitBootStage(step: BootStep, detail: string) {
+  lastBootStage = { step, detail };
+  activeBootObserver?.stage(step, detail);
+}
+
+function emitBootOutput(lines: string[]) {
+  lastBootLines = lines;
+  activeBootObserver?.output(lines);
+}
+
 function reportKernelProgress(progress: BootProgress, stage: BootObserver['stage']) {
   if (progress.stage === 'memory') stage('linux', `Guest memory allocated   ${progress.mib} MiB`);
   if (progress.stage === 'start') stage('linux', 'Linux kernel started. Waiting for Debian.');
 }
 
-async function bootKernel(output: NativeOutput, observer?: BootObserver) {
+async function bootKernel(output: NativeOutput) {
   const sdk = await loadSdk();
   const { createKernel, domCodeToLinux, MemoryFs, sharedMemoryAvailable } = sdk;
   const cpus = desiredCpus(sharedMemoryAvailable());
-  const kernel = await compileKernel(cpus, observer?.stage);
+  const kernel = await compileKernel(cpus, emitBootStage);
 
-  let activeObserver = observer;
   const decoder = new TextDecoder();
   let partial = '';
   let kernelLines: string[] = [];
@@ -159,21 +238,21 @@ async function bootKernel(output: NativeOutput, observer?: BootObserver) {
     gl: { eager: true, forwarder: false },
     display: { width: output.width, height: output.height },
     onProgress: (progress: BootProgress) => {
-      if (activeObserver) reportKernelProgress(progress, activeObserver.stage);
+      reportKernelProgress(progress, emitBootStage);
     },
     onOutput: (bytes: Uint8Array) => {
-      if (!activeObserver) return;
+      if (!activeBootObserver) return;
       const lines = (partial + decoder.decode(bytes, { stream: true })).split('\n');
       partial = (lines.pop() ?? '').slice(-500);
       const next = lines.filter(line => /^\[\s*\d+\.\d+\]/.test(line));
       if (!next.length) return;
       kernelLines = [...kernelLines, ...next.map(line => line.trimEnd().slice(0, 220))].slice(-6);
-      activeObserver.output(kernelLines);
+      emitBootOutput(kernelLines);
     },
   });
 
   try {
-    observer?.stage('desktop', `Preparing input devices and seatd (${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}).`);
+    emitBootStage('desktop', `Preparing input devices and seatd (${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}).`);
     const liveFs: MemoryFs = new MemoryFs();
     await Promise.all([
       checked(vm, '/usr/local/bin/inspector-ipc', ['init'], { user: 'root' }),
@@ -194,25 +273,41 @@ async function bootKernel(output: NativeOutput, observer?: BootObserver) {
     vm.stop();
     throw error;
   } finally {
-    activeObserver = undefined;
+    activeBootObserver = undefined;
   }
 }
 
 let guest: ReturnType<typeof bootKernel> | undefined;
+let guestBooting = false;
 let desktopGuest: typeof guest;
 let greeterChecks = 0;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 function getGuest(output: NativeOutput, observer?: BootObserver) {
   clearTimeout(idleTimer);
   if (guest) {
-    observer?.stage('linux', 'Connecting to the existing Linux guest.');
+    if (guestBooting) {
+      if (observer) {
+        activeBootObserver = observer;
+        if (lastBootStage) observer.stage(lastBootStage.step, lastBootStage.detail);
+        if (lastBootLines.length) observer.output(lastBootLines);
+      }
+    } else {
+      observer?.stage('linux', 'Connecting to the existing Linux guest.');
+    }
     return guest;
   }
-  const pending = bootKernel(output, observer);
+  activeBootObserver = observer;
+  lastBootStage = undefined;
+  lastBootLines = [];
+  guestBooting = true;
+  const pending = bootKernel(output);
   guest = pending;
   void pending.then(({ vm }) => {
-    void vm.exited.then(() => { if (guest === pending) guest = undefined; });
-  }, () => { if (guest === pending) guest = undefined; });
+    if (guest === pending) guestBooting = false;
+    void vm.exited.then(() => { if (guest === pending) { guest = undefined; guestBooting = false; } });
+  }, () => {
+    if (guest === pending) { guest = undefined; guestBooting = false; }
+  });
   return pending;
 }
 
@@ -302,6 +397,7 @@ export async function openNative(
   let waybarProcess: Subprocess | undefined;
   let waybarPreview: WaybarPreview | undefined;
   let waybarSlot = 0;
+  let waybarPending: { slot: number; enabled: boolean; preview?: WaybarPreview; promise: Promise<void> } | undefined;
   let lockConfigPath = `${liveMount}/lock-0.conf`;
   let workspaceRulesPath = `${liveMount}/workspaces-0.lua`;
   let currentPaperText = '';
@@ -340,7 +436,7 @@ export async function openNative(
           if (!closed && running && !terminalServer && !terminalServerPromise) {
             void ensureTerminalServer().catch(() => {});
           }
-        }, 400);
+        }, 150);
       }
     }
   };
@@ -374,16 +470,20 @@ export async function openNative(
       // Foot 1.28 binds ext-background-effect-v1 unconditionally and clears its blur region when
       // colors-dark.blur is off or alpha == 1.0. 0.99999 (0xfffe -> 8-bit 0xff) keeps the surface
       // 100% opaque while still advertising a full blur region so Hyprland controls opacity and blur.
-      const child = await launch('foot', ['--config=/dev/null', '--override=colors-dark.alpha=0.99999',
-        '--override=colors-dark.blur=yes', '--font=Terminus:pixelsize=16', '--server=' + socket], { env: { FONTCONFIG_FILE: fonts } });
-      const wait = new AbortController();
+      const ready = Promise.withResolvers<boolean>();
+      let output = '';
+      const child = await launch('foot', [
+        '--config=/dev/null', '--override=colors-dark.alpha=0.99999',
+        '--override=colors-dark.blur=yes', '--font=Terminus:pixelsize=16',
+        '--log-no-syslog', '--print-pid=1', '--server=' + socket,
+      ], { env: { FONTCONFIG_FILE: fonts } }, chunk => {
+        output += chunk;
+        if (output.includes('\n') && /^\d+\s*$/m.test(output)) ready.resolve(true);
+      });
+      const timeout = setTimeout(() => ready.resolve(false), 15_000);
       try {
-        const ready = await Promise.race([
-          session.exec('sh', ['-ec', 'until [ -S "$1" ]; do sleep .02; done', 'foot', socket],
-            { signal: AbortSignal.any([wait.signal, AbortSignal.timeout(15_000)]) }).then(result => result.exitCode === 0),
-          child.ended.then(() => false),
-        ]);
-        if (!ready) throw new Error('Foot could not start its terminal server.');
+        const ok = await Promise.race([ready.promise, child.ended.then(() => false, () => false)]);
+        if (!ok || child.exitCode !== null) throw new Error('Foot could not start its terminal server.');
         terminalServer = child;
         void child.ended.then(() => { if (terminalServer === child) terminalServer = undefined; }, () => {});
         return socket;
@@ -391,7 +491,7 @@ export async function openNative(
         await stopProcess(child);
         throw error;
       } finally {
-        wait.abort();
+        clearTimeout(timeout);
       }
     })();
     terminalServerPromise = starting;
@@ -413,14 +513,11 @@ export async function openNative(
   async function launchWaybar(slot: number, preview?: WaybarPreview) {
     const path = waybarAsset();
     if (!path) throw new Error(waybarDefaults.label + ' is unavailable in this build.');
-    const directory = runtime + '/waybar';
+    const directory = liveMount + '/waybar';
     if (!waybarInstalled) {
-      const response = await fetch(asset(path), { signal: AbortSignal.any([inputController.signal, AbortSignal.timeout(60_000)]) });
-      if (!response.ok || !response.body) throw new Error(waybarDefaults.label + ' could not be downloaded.');
-      // Decompress gzip in the browser natively instead of burning emulated guest CPU on gunzip.
-      const tarBytes = new Uint8Array(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-      await checked(vm, 'mkdir', ['-p', '--', directory]);
-      await checked(vm, 'tar', ['-x', '-C', directory], { input: tarBytes });
+      const tarBytes = await loadWaybarTar();
+      if (closed) throw new Error('Preview closed.');
+      extractTarToMemoryFs(liveFs, '/waybar', tarBytes);
       waybarInstalled = true;
     }
     const configRel = `/waybar-${slot}`;
@@ -470,28 +567,47 @@ export async function openNative(
     throw new Error(waybarDefaults.label + ' could not open. ' + log.trim().split('\n').at(-1));
   }
 
-  async function setWaybar(enabled: boolean, preview?: WaybarPreview) {
+  function setWaybar(enabled: boolean, preview?: WaybarPreview) {
     if (!enabled) preview = undefined;
-    if (waybarProcess && enabled === waybarEnabled && preview === waybarPreview) return;
-    const slot = ++waybarSlot;
-    const process = enabled ? await launchWaybar(slot, preview) : undefined;
-    const previous = waybarProcess;
-    waybarEnabled = enabled;
-    waybarPreview = preview;
-    waybarProcess = process;
-    await stopProcess(previous);
-    if (process && enabled) {
-      const onEnd = () => {
-        if (closed || waybarProcess !== process) return;
-        waybarProcess = undefined;
-        waybarEnabled = false;
-        onBarFailure(new Error(waybarDefaults.label + ' stopped.'));
-      };
-      void process.ended.then(onEnd, onEnd);
+    if (waybarPending && waybarPending.enabled === enabled && waybarPending.preview === preview) {
+      return waybarPending.promise;
     }
+    if (waybarProcess && !waybarPending && enabled === waybarEnabled && preview === waybarPreview) {
+      return Promise.resolve();
+    }
+    const slot = ++waybarSlot;
+    const task = (async () => {
+      const process = enabled ? await launchWaybar(slot, preview) : undefined;
+      if (closed || slot !== waybarSlot) {
+        await stopProcess(process);
+        return;
+      }
+      const previous = waybarProcess;
+      waybarEnabled = enabled;
+      waybarPreview = preview;
+      waybarProcess = process;
+      await stopProcess(previous);
+      if (process && enabled) {
+        const onEnd = () => {
+          if (closed || waybarProcess !== process) return;
+          waybarProcess = undefined;
+          waybarEnabled = false;
+          onBarFailure(new Error(waybarDefaults.label + ' stopped.'));
+        };
+        void process.ended.then(onEnd, onEnd);
+      }
+    })();
+    const entry = { slot, enabled, preview, promise: task };
+    waybarPending = entry;
+    void task.finally(() => {
+      if (waybarPending === entry) waybarPending = undefined;
+    });
+    return task;
   }
 
   async function stopDesktop() {
+    waybarSlot++;
+    waybarPending = undefined;
     watcher?.stop();
     watcher = undefined;
     hyprBridge?.stop();
@@ -500,8 +616,16 @@ export async function openNative(
     terminalServer = terminalServerPromise = waybarProcess = undefined;
     const desktop = compositor;
     compositor = undefined;
-    await Promise.all([...apps].map(app => stopProcess(app)));
-    await stopProcess(desktop);
+    const stopCompositor = async () => {
+      if (!desktop) return;
+      desktop.kill('SIGTERM');
+      const result = await Promise.race([desktop.ended, delay(500)]);
+      if (!result) await stopProcess(desktop, 'SIGKILL', 300);
+    };
+    await Promise.all([
+      ...[...apps].map(app => stopProcess(app, 'SIGKILL', 300)),
+      stopCompositor(),
+    ]);
     env = {};
   }
 
@@ -517,6 +641,7 @@ export async function openNative(
 
   async function launchDesktop(next: typeof current, observer?: BootObserver) {
     await stopDesktop();
+    firstPaintDone = false;
     vm.updateDisplaySize(next.output);
     const id = ++runSeq;
     const fifoPath = `${xdg}/events-${id}.fifo`;
@@ -607,13 +732,14 @@ export async function openNative(
     for (const notice of styledLock.skipped) sourceWatcher.note('skipped', notice.detail, notice.location);
     if (errors) for (const error of errors.split('\n')) sourceWatcher.note('error', error);
     sourceWatcher.publishReport();
-
-    if (waybarEnabled) {
+    if (waybarEnabled && running) {
       try {
         await setWaybar(true, waybarPreview);
       } catch (error) {
-        waybarEnabled = false;
-        onBarFailure(error);
+        if (!closed && compositor === desktop) {
+          waybarEnabled = false;
+          onBarFailure(error);
+        }
       }
     }
     if (exit) throw new Error(compositorExit(exit));
@@ -671,7 +797,8 @@ export async function openNative(
       ...input,
       setWaybar,
       async apply(values: Appearance, nextBindings: HardwareBindings) {
-        if (await hyprIpc(`/eval ${appearanceLua(values)}`) !== 'ok') throw new Error('Hyprland rejected the appearance settings.');
+        const lua = appearanceDiffLua(current.appearance, values);
+        if (lua && await hyprIpc(`/eval ${lua}`) !== 'ok') throw new Error('Hyprland rejected the appearance settings.');
         current = { ...current, appearance: values, bindings: nextBindings, overridden: true };
         hardware.setBindings(nextBindings);
       },
