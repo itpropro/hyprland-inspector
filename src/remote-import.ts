@@ -8,10 +8,16 @@ import { compileWaybar, maxWaybarBytes, maxWaybarFiles, readWaybarSource, waybar
 import type { SavedWallpaper } from './wallpaper';
 import type { WorkspaceRule } from './workspaces';
 
+export interface RemoteSessionParams {
+  output?: NativeOutput;
+  greeterAtBoot?: boolean;
+  statusBar?: StatusBarChoice;
+}
+
 export type RemoteRef =
-  | { kind: 'gh'; owner: string; repo: string; ref?: string; path?: string; output?: NativeOutput }
-  | { kind: 'gist'; id: string; output?: NativeOutput }
-  | { kind: 'url'; url: string; output?: NativeOutput };
+  | ({ kind: 'gh'; owner: string; repo: string; ref?: string; path?: string } & RemoteSessionParams)
+  | ({ kind: 'gist'; id: string } & RemoteSessionParams)
+  | ({ kind: 'url'; url: string } & RemoteSessionParams);
 
 export interface RemoteImportResult {
   name: string;
@@ -68,17 +74,38 @@ export function parseOutputParam(value: string | undefined): NativeOutput | unde
   });
 }
 
+function parseBoolParam(value: string | undefined): boolean | undefined {
+  if (!value) return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '1' || normalized === 'true' || normalized === 'on') return true;
+  if (normalized === '0' || normalized === 'false' || normalized === 'off') return false;
+}
+
+function parseBarParam(value: string | undefined): StatusBarChoice | undefined {
+  if (!value) return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'waybar' || normalized === 'off') return normalized;
+}
+
+function formatSessionSuffix(session: RemoteSessionParams): string {
+  const parts: string[] = [];
+  if (session.output) parts.push(`output=${formatOutputParam(session.output)}`);
+  if (session.greeterAtBoot !== undefined) parts.push(`greeter=${session.greeterAtBoot ? '1' : '0'}`);
+  if (session.statusBar) parts.push(`bar=${session.statusBar}`);
+  return parts.length ? '&' + parts.join('&') : '';
+}
+
 export function stripRemoteHashParams(shareHash: string): string {
   const amp = shareHash.indexOf('&');
   return amp < 0 ? shareHash : shareHash.slice(0, amp);
 }
 
-export function withRemoteHashOutput(shareHash: string, output: NativeOutput): string {
-  return `${stripRemoteHashParams(shareHash)}&output=${formatOutputParam(output)}`;
+export function withRemoteHashSession(shareHash: string, session: RemoteSessionParams): string {
+  return stripRemoteHashParams(shareHash) + formatSessionSuffix(session);
 }
 
 export function formatRemoteHash(ref: RemoteRef): string {
-  const suffix = ref.output ? `&output=${formatOutputParam(ref.output)}` : '';
+  const suffix = formatSessionSuffix(ref);
   if (ref.kind === 'gist') return '#gist=' + ref.id + suffix;
   if (ref.kind === 'url') return '#url=' + encodeURIComponent(ref.url) + suffix;
   const base = `${ref.owner}/${ref.repo}` + (ref.ref ? `@${ref.ref}` : '');
@@ -88,7 +115,10 @@ export function formatRemoteHash(ref: RemoteRef): string {
 export function parseRemoteHash(hash: string): RemoteRef | undefined {
   const amp = hash.indexOf('&');
   const base = amp < 0 ? hash : hash.slice(0, amp);
-  const output = amp < 0 ? undefined : parseOutputParam(new URLSearchParams(hash.slice(amp + 1)).get('output') ?? undefined);
+  const params = amp < 0 ? undefined : new URLSearchParams(hash.slice(amp + 1));
+  const output = parseOutputParam(params?.get('output') ?? undefined);
+  const greeterAtBoot = parseBoolParam(params?.get('greeter') ?? undefined);
+  const statusBar = parseBarParam(params?.get('bar') ?? undefined);
   let parsed: RemoteRef | undefined;
   if (base.startsWith('#gh=')) parsed = parseGhSpec(decodeURIComponent(base.slice(4)));
   else if (base.startsWith('#gist=')) {
@@ -102,7 +132,13 @@ export function parseRemoteHash(hash: string): RemoteRef | undefined {
       parsed = undefined;
     }
   }
-  return parsed && output ? { ...parsed, output } : parsed;
+  if (!parsed) return;
+  return {
+    ...parsed,
+    ...(output ? { output } : {}),
+    ...(greeterAtBoot !== undefined ? { greeterAtBoot } : {}),
+    ...(statusBar ? { statusBar } : {}),
+  };
 }
 
 function parseGhSpec(spec: string): RemoteRef | undefined {
@@ -848,7 +884,12 @@ export async function importRemote(
   const result = ref.kind === 'gh' ? await importGitHubRepo(ref, fetchFn, signal)
     : ref.kind === 'gist' ? await importGitHubGist(ref, fetchFn, signal)
     : await importRemoteUrl(ref, fetchFn, signal);
-  return ref.output ? { ...result, output: ref.output } : result;
+  return {
+    ...result,
+    ...(ref.output ? { output: ref.output } : {}),
+    ...(ref.greeterAtBoot !== undefined ? { greeterAtBoot: ref.greeterAtBoot } : {}),
+    ...(ref.statusBar ? { statusBar: ref.statusBar } : {}),
+  };
 }
 
 export function isDefaultAppearance(appearance: Appearance) {

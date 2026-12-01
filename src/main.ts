@@ -13,7 +13,7 @@ import type { HardwareAction, HardwareBindings } from './hardware';
 import { canStartNative, checkGreeter, monitorLua, openNative, prewarmGuest, prewarmRuntime, prewarmWaybar, type BootStep } from './native';
 import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeOutput, type HardwareControl, type HardwareState, type NativeOutput } from './native-settings';
 import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
-import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, stripRemoteHashParams, withRemoteHashOutput, type RemoteRef } from './remote-import';
+import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, stripRemoteHashParams, withRemoteHashSession, type RemoteRef } from './remote-import';
 import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, readSnapshot, type Snapshot, type StatusBarChoice } from './share';
 import { waybarAsset, waybarDefaults } from './status-bars';
 import { readStorage, readStorageJson, removeStorage, writeStorage } from './storage';
@@ -270,9 +270,9 @@ const greeterPanel = wireGreeterPanel({
     renderSession();
   },
   onToggleEnabled: async enabled => {
-    clearRemoteLink();
     if (enabled && native) await enterScene('greeter');
     else if (!enabled && scene === 'greeter') await enterScene('desktop');
+    syncRemoteSessionHash();
   },
   onApply: async source => {
     clearRemoteLink();
@@ -1270,6 +1270,7 @@ async function load(
   if (greeter) greeterPanel.loadApplied(greeter, session?.greeterAtBoot);
   else if (session?.greeterAtBoot !== undefined) greeterPanel.setEnabled(session.greeterAtBoot);
   if (native && session?.greeterAtBoot === true) await enterScene('greeter');
+  else if (native && session?.greeterAtBoot === false && scene === 'greeter') await enterScene('desktop');
 }
 
 function checkConfigSize(source: ConfigSource) {
@@ -1608,8 +1609,11 @@ async function loadRemote(ref: RemoteRef, updateUrl: boolean) {
   try {
     const result = await importRemote(ref);
     setStageBusy('');
+    const hasSessionOverride = Boolean(
+      result.isSnapshot || result.output || result.greeterAtBoot !== undefined || result.statusBar !== undefined,
+    );
     await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot), result.wallpaper,
-      result.isSnapshot || result.output ? { output: result.output, statusBar: result.statusBar, greeterAtBoot: result.greeterAtBoot } : undefined);
+      hasSessionOverride ? { output: result.output, statusBar: result.statusBar, greeterAtBoot: result.greeterAtBoot } : undefined);
     if (!result.source && result.waybar) showSourceFiles('@waybar:' + result.waybar.entry);
     remoteShareHash = result.shareHash;
     if (updateUrl) history.replaceState(null, '', result.shareHash);
@@ -2211,8 +2215,10 @@ async function chooseWaybar(enabled: boolean, preview = waybarPreview) {
 
 barSelect.addEventListener('change', () => {
   const enabled = barSelect.value === 'waybar';
-  clearRemoteLink();
-  void runNativeAction(() => chooseWaybar(enabled));
+  void runNativeAction(async () => {
+    await chooseWaybar(enabled);
+    syncRemoteSessionHash();
+  });
 });
 
 async function startNative() {
@@ -2481,11 +2487,7 @@ async function applyDisplay(output: NativeOutput | undefined) {
     await desktop.resize(output);
     previewOutput = output;
     writeStorage(outputStorageKey, JSON.stringify(output));
-    if (remoteShareHash) {
-      remoteShareHash = withRemoteHashOutput(remoteShareHash, output);
-      history.replaceState(null, '', remoteShareHash);
-      appliedHash = location.hash;
-    }
+    syncRemoteSessionHash();
     showOutput(output);
     syncSourceText();
     displayPopover.hidePopover();
@@ -2568,6 +2570,21 @@ newWindow.addEventListener('click', () => {
   });
 });
 
+function remoteSessionParams() {
+  return {
+    output: previewOutput,
+    greeterAtBoot: greeterPanel.enabled,
+    ...(hasWaybar ? { statusBar: (waybarPreferred ? 'waybar' : 'off') as StatusBarChoice } : {}),
+  };
+}
+
+function syncRemoteSessionHash() {
+  if (!remoteShareHash) return;
+  remoteShareHash = withRemoteHashSession(remoteShareHash, remoteSessionParams());
+  history.replaceState(null, '', remoteShareHash);
+  appliedHash = location.hash;
+}
+
 function snapshot(): Snapshot {
   const includeAll = includeSource.checked || Boolean(remoteShareHash);
   let source: ConfigSource | undefined;
@@ -2576,7 +2593,7 @@ function snapshot(): Snapshot {
       ? appliedSource : { format: 'lua', text: appearanceLua(appearance) };
   }
   const greeter = includeAll && (greeterPanel.applied.toml || greeterPanel.applied.command) ? greeterPanel.applied : undefined;
-  const greeterAtBoot = greeterPanel.enabled || undefined;
+  const greeterAtBoot = greeterPanel.enabled;
   const waybar = includeAll && waybarPreferred ? appliedWaybar : undefined;
   const statusBar: StatusBarChoice = waybarPreferred ? 'waybar' : 'off';
   const wallpaper = toSavedWallpaper(wallpaperConfig);
@@ -2606,7 +2623,7 @@ async function updateShare() {
   copy.disabled = true;
   try {
     if (remoteShareHash) {
-      const url = makeRemoteLink(location.href, withRemoteHashOutput(remoteShareHash, previewOutput));
+      const url = makeRemoteLink(location.href, withRemoteHashSession(remoteShareHash, remoteSessionParams()));
       if (revision !== shareRevision) return;
       shareLink.value = url;
       copy.disabled = !url;

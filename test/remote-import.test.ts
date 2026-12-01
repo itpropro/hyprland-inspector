@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { defaults } from '../src/appearance';
-import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, withRemoteHashOutput } from '../src/remote-import';
+import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, withRemoteHashSession } from '../src/remote-import';
 import { fromHash, makeLink, makeRemoteLink, readSnapshot } from '../src/share';
 import { waybarDefaults } from '../src/status-bars';
 import { compileWaybar } from '../src/waybar-config';
@@ -196,19 +196,40 @@ test('round-trips compact deflate-raw preview links and canonical remote links',
 
   expect(makeRemoteLink('https://example.org/inspector/#old', '#gh=alice/dots')).toBe('https://example.org/inspector/#gh=alice/dots');
 
-  expect(parseRemoteHash('#gist=0123456789abcdef0123456789abcdef&output=1920x1080')).toEqual({
+  expect(parseRemoteHash('#gist=0123456789abcdef0123456789abcdef&output=1920x1080&greeter=1&bar=waybar')).toEqual({
     kind: 'gist',
     id: '0123456789abcdef0123456789abcdef',
     output: { width: 1920, height: 1080, scale: 1 },
+    greeterAtBoot: true,
+    statusBar: 'waybar',
   });
-  expect(parseRemoteHash('#gh=alice/dots&output=2560x1440@1.25')).toEqual({
+  expect(parseRemoteHash('#gh=alice/dots&output=2560x1440@1.25&greeter=0&bar=off')).toEqual({
     kind: 'gh',
     owner: 'alice',
     repo: 'dots',
     output: { width: 2560, height: 1440, scale: 1.25 },
+    greeterAtBoot: false,
+    statusBar: 'off',
   });
-  expect(withRemoteHashOutput('#gist=0123456789abcdef0123456789abcdef&output=1280x800', { width: 1920, height: 1080, scale: 1 }))
-    .toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080');
-  expect(formatRemoteHash({ kind: 'gist', id: '0123456789abcdef0123456789abcdef', output: { width: 1920, height: 1080, scale: 1 } }))
-    .toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080');
+  expect(withRemoteHashSession('#gist=0123456789abcdef0123456789abcdef&output=1280x800', {
+    output: { width: 1920, height: 1080, scale: 1 },
+    greeterAtBoot: true,
+    statusBar: 'waybar',
+  })).toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080&greeter=1&bar=waybar');
+  expect(withRemoteHashSession('#gist=0123456789abcdef0123456789abcdef&greeter=1', {
+    output: { width: 1920, height: 1080, scale: 1 },
+    greeterAtBoot: false,
+    statusBar: 'off',
+  })).toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080&greeter=0&bar=off');
+  expect(formatRemoteHash({
+    kind: 'gist',
+    id: '0123456789abcdef0123456789abcdef',
+    output: { width: 1920, height: 1080, scale: 1 },
+    greeterAtBoot: true,
+    statusBar: 'waybar',
+  })).toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080&greeter=1&bar=waybar');
+
+  // Verify snapshot explicitly preserves disabled greeterAtBoot: false
+  const disabledGreeterLink = await makeLink('https://example.org/inspector/', { ...snapshot, greeterAtBoot: false });
+  expect((await fromHash(new URL(disabledGreeterLink).hash))?.greeterAtBoot).toBe(false);
 });
