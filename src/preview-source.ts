@@ -5,6 +5,7 @@ import { initialHardware, type HardwareControl, type HardwareState } from './nat
 import { readPreviewBind, readPreviewLocation, readPreviewMonitor, type PreviewLocation, type PreviewMessage, type PreviewNotice, type PreviewReport } from './preview-events';
 import { readWorkspaces } from './workspaces';
 import { companionFile, previewWallpaper } from './companion-config';
+import { compileHyprlock } from './hyprlock-config';
 
 // Pass uploaded data to the trusted wrapper through literals, never as part of its code.
 function luaString(value: string) {
@@ -51,37 +52,30 @@ export function previewDefaultBindsLua(hasSource: boolean) {
   return `function(bind, native, event)\n${binds.join('\n')}\nend`;
 }
 
-export function safeLockStyle(base: string, source?: ConfigSource, wallpaperPath = previewWallpaper) {
+export function safeLockStyle(base: string, source?: ConfigSource, wallpaperPath = previewWallpaper, now?: Date) {
   const styledBase = wallpaperPath === previewWallpaper ? base : base.replace(`path = ${previewWallpaper}`, `path = ${wallpaperPath}`);
   const files = source?.companions ?? [];
   const lock = companionFile(source, 'hyprlock');
   const paper = companionFile(source, 'hyprpaper');
-  const skipped: Omit<PreviewNotice, 'type'>[] = files.filter(file => file !== lock && file !== paper).map(({ name }) => ({
-    detail: 'No preview component uses this file.', location: { file: name, line: 1 },
-  }));
-  if (!lock) return { config: styledBase, skipped };
-  const background = /^\s*background\s*\{([^{}]*)\}/m.exec(lock.text)?.[1] ?? '';
-  const labels = [...lock.text.matchAll(/^\s*label\s*\{([^{}]*)\}/gm)];
-  const clock = labels.find(label => label[1]?.includes('%H:%M'))?.[1] ?? '';
-  function number(block: string, key: string, min: number, max: number) {
-    const value = Number(new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*([0-9.]+)[ \\t]*$`, 'm').exec(block)?.[1]);
-    return Number.isFinite(value) && value >= min && value <= max ? value : undefined;
+  if (!lock) {
+    const skipped: Omit<PreviewNotice, 'type'>[] = files.filter(file => file !== paper).map(({ name }) => ({
+      detail: 'No preview component uses this file.', location: { file: name, line: 1 },
+    }));
+    return { config: styledBase, skipped, needsExtendedFonts: false };
   }
-  const blur = number(background, 'blur_passes', 0, 5);
-  const blurSize = number(background, 'blur_size', 1, 12);
-  const brightness = number(background, 'brightness', 0, 1);
-  const fontSize = number(clock, 'font_size', 12, 160);
-  let config = styledBase;
-  if (blur !== undefined && Number.isInteger(blur)) config = config.replace('blur_passes = 2', 'blur_passes = ' + blur);
-  if (blurSize !== undefined && Number.isInteger(blurSize)) config = config.replace('blur_size = 6', 'blur_size = ' + blurSize);
-  if (brightness !== undefined) config = config.replace('brightness = 0.55', 'brightness = ' + brightness);
-  if (fontSize !== undefined) config = config.replace('font_size = 64', 'font_size = ' + Math.round(fontSize));
-  const skippedLine = lock.text.split(/\r?\n/).findIndex(line => /^[ \t]*(?:path\s*=|text\s*=\s*cmd\[|fail_timeout\s*=)/.test(line));
-  skipped.push({
-    detail: 'The preview uses the configured clock size, blur and brightness with the preview wallpaper and simulated authentication.',
-    location: { file: lock.name, line: skippedLine < 0 ? 1 : skippedLine + 1 },
+  const compiled = compileHyprlock(lock.text, {
+    wallpaperPath,
+    file: lock.name,
+    companions: [...files, ...(source?.modules ?? [])],
+    now,
   });
-  return { config, skipped };
+  const skipped: Omit<PreviewNotice, 'type'>[] = [
+    ...files
+      .filter(file => file !== lock && file !== paper && !compiled.usedFiles.has(file.name))
+      .map(({ name }) => ({ detail: 'No preview component uses this file.', location: { file: name, line: 1 } })),
+    ...compiled.skipped,
+  ];
+  return { config: compiled.config, skipped, needsExtendedFonts: compiled.needsExtendedFonts };
 }
 
 function commandDispatcher(command: string) {

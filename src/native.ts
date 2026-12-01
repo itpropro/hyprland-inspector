@@ -8,6 +8,7 @@ import type { ConfigSource } from './config';
 import type { GreeterSource } from './greeter-config';
 import { startEventBridge, startHyprBridge, type HyprBridge } from './guest-ipc';
 import type { HardwareAction, HardwareBindings } from './hardware';
+import { browserTimezone } from './hyprlock-config';
 import type { HardwareControl, HardwareState, NativeOutput } from './native-settings';
 import type { PreviewMessage } from './preview-events';
 import { createPreviewHardware, safeLockStyle } from './preview-source';
@@ -401,11 +402,11 @@ export async function openNative(
   let terminalServerPromise: Promise<string> | undefined;
   let waybarEnabled = false;
   let waybarInstalled = false;
+  let waybarInstallPromise: Promise<void> | undefined;
   let waybarProcess: Subprocess | undefined;
   let waybarPreview: WaybarPreview | undefined;
   let waybarSlot = 0;
   let waybarPending: { slot: number; enabled: boolean; preview?: WaybarPreview; promise: Promise<void> } | undefined;
-  let lockConfigPath = `${liveMount}/lock-0.conf`;
   let workspaceRulesPath = `${liveMount}/workspaces-0.lua`;
   let currentPaperText = '';
   let wallpaperSeq = 0;
@@ -536,16 +537,67 @@ export async function openNative(
     onGreeter(false);
   }
 
+  async function ensureWaybarAssets() {
+    if (waybarInstalled) return;
+    if (!waybarInstallPromise) {
+      waybarInstallPromise = (async () => {
+        const tarBytes = await loadWaybarTar();
+        if (closed) throw new Error('Preview closed.');
+        extractTarToMemoryFs(liveFs, '/waybar', tarBytes);
+        waybarInstalled = true;
+      })();
+      void waybarInstallPromise.finally(() => { waybarInstallPromise = undefined; });
+    }
+    await waybarInstallPromise;
+  }
+
+  function writeLockFontsConfig(configText: string) {
+    const dirs: string[] = [];
+    if (waybarPreview?.fonts?.size) {
+      liveFs.rm('/hyprlock-fonts', { recursive: true, force: true });
+      liveFs.mkdirp('/hyprlock-fonts', { mode: 0o700 });
+      for (const [name, contents] of waybarPreview.fonts) liveFs.writeFile(`/hyprlock-fonts/${name}`, contents, { mode: 0o600 });
+      dirs.push(`  <dir>${liveMount}/hyprlock-fonts</dir>`);
+    }
+    const wantsSystemFonts = !waybarInstalled || /^[ \t]*font_family[ \t]*=.*\b(?:dejavu|serif|sans)\b/im.test(configText);
+    if (waybarInstalled) dirs.push(`  <dir>${liveMount}/waybar/fonts</dir>`);
+    if (wantsSystemFonts) dirs.push('  <dir>/usr/share/fonts</dir>');
+    const cacheDir = waybarInstalled && !wantsSystemFonts && !waybarPreview?.fonts?.size
+      ? '/tmp/waybar-fc-cache'
+      : '/tmp/hyprlock-fc-cache';
+    const monoFallback = waybarInstalled ? 'JetBrains Mono' : 'DejaVu Sans Mono';
+    const sansFallback = wantsSystemFonts ? 'DejaVu Sans' : monoFallback;
+    const serifFallback = wantsSystemFonts ? 'DejaVu Serif' : monoFallback;
+    const symbols = waybarInstalled ? '<family>Symbols Nerd Font</family><family>Noto Emoji</family>' : '';
+    const codingAliases = [
+      'Cascadia Code', 'Cascadia Mono', 'CaskaydiaCove Nerd Font', 'CaskaydiaMono Nerd Font',
+      'JetBrainsMono Nerd Font', 'Fira Code', 'FiraCode Nerd Font', 'Hack', 'Hack Nerd Font',
+      'Iosevka', 'MesloLGS NF', 'Source Code Pro', 'Victor Mono',
+    ].map(name => `  <alias><family>${name}</family><accept><family>${monoFallback}</family></accept></alias>`).join('\n');
+    const symbolFallback = waybarInstalled
+      ? `  <match target="pattern">
+    <edit name="family" mode="append"><string>Symbols Nerd Font</string></edit>
+    <edit name="family" mode="append"><string>Noto Emoji</string></edit>
+  </match>`
+      : '';
+    liveFs.writeFile('/hyprlock-fonts.conf', `<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+${dirs.join('\n')}
+  <cachedir>${cacheDir}</cachedir>
+  <alias><family>sans-serif</family><prefer><family>${sansFallback}</family>${symbols}</prefer></alias>
+  <alias><family>serif</family><prefer><family>${serifFallback}</family>${symbols}</prefer></alias>
+  <alias><family>monospace</family><prefer><family>${monoFallback}</family>${wantsSystemFonts ? '<family>DejaVu Sans Mono</family>' : ''}${symbols}</prefer></alias>
+${codingAliases}
+${symbolFallback}
+</fontconfig>`, { mode: 0o600 });
+    return `${liveMount}/hyprlock-fonts.conf`;
+  }
+
   async function launchWaybar(slot: number, preview?: WaybarPreview) {
     const path = waybarAsset();
     if (!path) throw new Error(waybarDefaults.label + ' is unavailable in this build.');
     const directory = liveMount + '/waybar';
-    if (!waybarInstalled) {
-      const tarBytes = await loadWaybarTar();
-      if (closed) throw new Error('Preview closed.');
-      extractTarToMemoryFs(liveFs, '/waybar', tarBytes);
-      waybarInstalled = true;
-    }
+    await ensureWaybarAssets();
     const configRel = `/waybar-${slot}`;
     const config = liveMount + configRel;
     liveFs.rm(configRel, { recursive: true, force: true });
@@ -680,12 +732,10 @@ export async function openNative(
     const paperText = safePaperConfig(companionFile(next.source, 'hyprpaper')?.text ?? '', wallpaperPath, wallpaperFitMode);
     currentPaperText = paperText;
     const cSeq = ++companionSeq;
-    lockConfigPath = `${liveMount}/${staged.dir}/lock-${cSeq}.conf`;
     const paperConfigPath = `${liveMount}/${staged.dir}/paper-${cSeq}.conf`;
     workspaceRulesPath = `${liveMount}/${staged.dir}/workspaces-${cSeq}.lua`;
     const configPath = `${liveMount}/${staged.dir}/hyprland.lua`;
 
-    liveFs.writeFile(`/${staged.dir}/lock-${cSeq}.conf`, styledLock.config, { mode: 0o600 });
     liveFs.writeFile(`/${staged.dir}/paper-${cSeq}.conf`, paperText, { mode: 0o600 });
     liveFs.writeFile(`/${staged.dir}/workspaces-${cSeq}.lua`, workspaceRulesLua(next.workspaceRules), { mode: 0o600 });
     liveFs.writeFile(`/${staged.dir}/hyprland.lua`, baseConfig + monitorLua(next.output) + staged.script
@@ -829,12 +879,9 @@ export async function openNative(
         hardware.setBindings(nextBindings);
       },
       async applyCompanions(source: ConfigSource) {
-        const styledLock = safeLockStyle(lockConfig, source, wallpaperPath);
         const paperText = safePaperConfig(companionFile(source, 'hyprpaper')?.text ?? '', wallpaperPath, wallpaperFitMode);
         const cSeq = ++companionSeq;
         const dir = previousRunDir ?? `run-${runSeq}`;
-        lockConfigPath = `${liveMount}/${dir}/lock-${cSeq}.conf`;
-        liveFs.writeFile(`/${dir}/lock-${cSeq}.conf`, styledLock.config, { mode: 0o600 });
         if (paperText !== currentPaperText) {
           currentPaperText = paperText;
           const paperPath = `${liveMount}/${dir}/paper-${cSeq}.conf`;
@@ -849,12 +896,9 @@ export async function openNative(
       async applyWallpaper(bytes: Uint8Array | undefined, fitMode: WallpaperFitMode | undefined) {
         const previousFile = stageWallpaper(bytes);
         wallpaperFitMode = fitMode;
-        const styledLock = safeLockStyle(lockConfig, current.source, wallpaperPath);
         const paperText = safePaperConfig(companionFile(current.source, 'hyprpaper')?.text ?? '', wallpaperPath, wallpaperFitMode);
         const cSeq = ++companionSeq;
         const dir = previousRunDir ?? `run-${runSeq}`;
-        lockConfigPath = `${liveMount}/${dir}/lock-${cSeq}.conf`;
-        liveFs.writeFile(`/${dir}/lock-${cSeq}.conf`, styledLock.config, { mode: 0o600 });
         if (paperText !== currentPaperText) {
           currentPaperText = paperText;
           const paperPath = `${liveMount}/${dir}/paper-${cSeq}.conf`;
@@ -918,10 +962,25 @@ export async function openNative(
           { env: { ...settings, ...env } });
       },
       async lock() {
+        const now = new Date();
+        const styledLock = safeLockStyle(lockConfig, current.source, wallpaperPath, now);
+        if (styledLock.needsExtendedFonts && !waybarInstalled && waybarAsset()) {
+          try { await ensureWaybarAssets(); } catch { /* Fall back to base guest fonts when unavailable. */ }
+        }
+        const dir = previousRunDir ?? `run-${runSeq}`;
+        const cSeq = ++companionSeq;
+        const lockConfigPath = `${liveMount}/${dir}/lock-${cSeq}.conf`;
+        liveFs.writeFile(`/${dir}/lock-${cSeq}.conf`, styledLock.config, { mode: 0o600 });
+        const lockFontConfig = writeLockFontsConfig(styledLock.config);
         let log = '';
         const locked = Promise.withResolvers<boolean>();
         const child = await launch('hyprlock', ['--immediate-render', '--no-fade-in', '--config', lockConfigPath], {
-          env: { DBUS_SYSTEM_BUS_ADDRESS: 'unix:path=' + runtime + '/no-system-bus' },
+          env: {
+            DBUS_SYSTEM_BUS_ADDRESS: 'unix:path=' + runtime + '/no-system-bus',
+            FONTCONFIG_FILE: lockFontConfig,
+            TZ: browserTimezone(now),
+            USER: 'user',
+          },
         }, chunk => {
           log = (log + chunk).slice(-4000);
           if (log.includes('onLockLocked called')) locked.resolve(true);

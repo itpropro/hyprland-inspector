@@ -1462,7 +1462,7 @@ function showSelectedSource() {
   const note = element('source-file-note');
   note.textContent = waybar ? (waybarFonts.size ? `${waybarFonts.size} local font files selected.` : 'Open a config with its CSS and any local font files.')
     : key === '@preview' ? 'Live appearance, display, workspace rules and active keybinds.'
-    : /^(?:hyprlock)(?:[-.])/i.test(key) ? 'The preview applies clock size, blur and brightness.'
+    : /^(?:hyprlock)(?:[-.])/i.test(key) ? 'Applies background, labels, input field and shapes with the preview wallpaper and simulated auth.'
       : /^(?:hyprpaper)(?:[-.])/i.test(key) ? 'Fit mode and splash apply to the preview wallpaper (configure it in Settings).' : '';
   note.hidden = !note.textContent;
   syncSourceText(true);
