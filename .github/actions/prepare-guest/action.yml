@@ -1,0 +1,51 @@
+name: Prepare guest images
+description: Restore or build inspector.erofs and waybar.tar.gz with Actions cache
+runs:
+  using: composite
+  steps:
+    - name: Restore guest images cache
+      id: guest-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: guest-images
+        key: guest-v1-${{ hashFiles('scripts/build-guest.sh', 'scripts/build-guest.mjs', 'scripts/inspector-ipc.c', 'scripts/package-mesa-ipc.sh', 'scripts/pack-erofs.sh', 'scripts/greeter-foot.ini', 'scripts/build-waybar.sh', 'scripts/package-waybar.sh', 'src/wallpaper.jpg', 'bun.lock') }}
+
+    - name: Setup Node.js for guest image preparation
+      if: steps.guest-cache.outputs.cache-hit != 'true'
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '24'
+
+    - name: Install Nix for pinned guest tools and fonts
+      if: steps.guest-cache.outputs.cache-hit != 'true'
+      uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      with:
+        extra-conf: |
+          extra-platforms = aarch64-linux
+        diagnostic-endpoint: ""
+
+    - name: Build Hyprland guest EROFS image
+      if: steps.guest-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        CONTAINER_ENGINE: docker
+      run: |
+        set -euo pipefail
+        bun run build:guest
+
+    - name: Build Waybar status bar bundle
+      if: steps.guest-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        CONTAINER_ENGINE: docker
+      run: |
+        set -euo pipefail
+        bun run build:waybar
+
+    - name: Verify guest images
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -s guest-images/inspector.erofs
+        test -s guest-images/status-bars/waybar.tar.gz
+        ls -lh guest-images/inspector.erofs guest-images/status-bars/waybar.tar.gz
