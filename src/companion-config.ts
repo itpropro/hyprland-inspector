@@ -1,4 +1,5 @@
 import type { ConfigSource } from './config';
+import type { WallpaperFitMode } from './wallpaper';
 
 export const previewWallpaper = '/home/user/.inspector/wallpaper.jpg';
 
@@ -40,9 +41,17 @@ export function companionFile(source: ConfigSource | undefined, app: 'hyprlock' 
     ?? source?.companions?.find(({ name }) => name.toLowerCase().startsWith(`${app}-`));
 }
 
-export function safePaperConfig(text: string) {
+export function parsePaperFitMode(text: string): WallpaperFitMode | undefined {
   const wallpaper = /^\s*wallpaper\s*\{([^{}]*)\}/m.exec(text)?.[1] ?? '';
-  const mode = /^[ \t]*fit_mode[ \t]*=[ \t]*(cover|contain|tile|fill)[ \t]*(?:#.*)?$/m.exec(wallpaper)?.[1] ?? 'cover';
+  const mode = /^[ \t]*fit_mode[ \t]*=[ \t]*(cover|contain|tile|fill)[ \t]*(?:#.*)?$/m.exec(wallpaper)?.[1];
+  return mode as WallpaperFitMode | undefined;
+}
+
+export function safePaperConfig(text: string, wallpaperPath = previewWallpaper, fitModeOverride?: WallpaperFitMode) {
+  const mode = fitModeOverride ?? parsePaperFitMode(text) ?? 'cover';
   const splash = /^[ \t]*splash[ \t]*=[ \t]*true[ \t]*(?:#.*)?$/m.test(text);
-  return paperConfig.replace('fit_mode = cover', 'fit_mode = ' + mode).replace('splash = false', 'splash = ' + splash);
+  return paperConfig
+    .replace(`path = ${previewWallpaper}`, `path = ${wallpaperPath}`)
+    .replace('fit_mode = cover', 'fit_mode = ' + mode)
+    .replace('splash = false', 'splash = ' + splash);
 }

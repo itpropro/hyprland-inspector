@@ -3,11 +3,20 @@ import { type ConfigSource, maxConfigBytes, readPreviewSource } from './config';
 import { readWorkspaceRules, type WorkspaceRule } from './workspaces';
 import { readGreeterSource, type GreeterSource } from './greeter-config';
 import { maxWaybarBytes, readWaybarSource, type WaybarSource } from './waybar-config';
+import { readSavedWallpaper, type SavedWallpaper } from './wallpaper';
 
 export const maxPreviewBytes = maxConfigBytes * 2 + maxWaybarBytes * 2 + 80 * 1024;
 const maxFragment = 16000;
 const prefix = '#preview=';
-export interface Snapshot { version: 1; appearance: Appearance; source?: ConfigSource; workspaceRules?: WorkspaceRule[]; greeter?: GreeterSource; waybar?: WaybarSource }
+export interface Snapshot {
+  version: 1;
+  appearance: Appearance;
+  source?: ConfigSource;
+  workspaceRules?: WorkspaceRule[];
+  greeter?: GreeterSource;
+  waybar?: WaybarSource;
+  wallpaper?: SavedWallpaper;
+}
 
 function compactAppearance(appearance: Appearance): Partial<Appearance> {
   const diff: Record<string, unknown> = {};
@@ -38,7 +47,9 @@ export function readSnapshot(raw: string): Snapshot {
   if (data.greeter !== undefined && !greeter) throw new Error('The preview has an invalid greeter configuration.');
   const waybar = data.waybar === undefined ? undefined : readWaybarSource(data.waybar);
   if (data.waybar !== undefined && !waybar) throw new Error('The preview has invalid Waybar files.');
-  return { version: 1, appearance, source, workspaceRules, greeter, waybar };
+  const wallpaper = data.wallpaper === undefined ? undefined : readSavedWallpaper(data.wallpaper);
+  if (data.wallpaper !== undefined && !wallpaper) throw new Error('The preview has an invalid wallpaper configuration.');
+  return { version: 1, appearance, source, workspaceRules, greeter, waybar, wallpaper };
 }
 
 export function makeRemoteLink(base: string, shareHash: string): string {

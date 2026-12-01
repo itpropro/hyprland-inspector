@@ -18,6 +18,7 @@ import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, 
 import { waybarAsset, waybarDefaults } from './status-bars';
 import { readStorage, readStorageJson, removeStorage, writeStorage } from './storage';
 import { compileWaybar, maxWaybarBytes, maxWaybarFiles, maxWaybarFontBytes, readWaybarSource, waybarFileKind, type WaybarPreview, type WaybarSource } from './waybar-config';
+import { defaultSolidColor, defaultWallpaper, effectiveFitMode, isWallpaperFitMode, loadUploadedWallpaper, loadUrlWallpaper, normalizeWallpaperColor, readSavedWallpaper, renderSolidWallpaper, toSavedWallpaper, wallpaperFitModes, type SavedWallpaper, type WallpaperConfig, type WallpaperFitMode, type WallpaperKind } from './wallpaper';
 import { isMasterOrientation, isScrollingDirection, isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRulesLua, type Workspace, type WorkspaceLayout, type WorkspaceLayoutOpts, type WorkspaceRule } from './workspaces';
 
 const coiReloading = ensureCrossOriginIsolation();
@@ -200,6 +201,7 @@ let jumpHighlightTimer: ReturnType<typeof setTimeout> | undefined;
 let jumpedScrollTop = -1;
 
 const outputStorageKey = 'hyprland-inspector.output';
+const wallpaperStorageKey = 'hyprland-inspector.wallpaper';
 const zoomStorageKey = 'hyprland-inspector.zoom';
 const stageControlsStorageKey = 'hyprland-inspector.stage-controls';
 const defaultOutput: NativeOutput = { width: 1920, height: 1080, scale: 1 };
@@ -207,6 +209,10 @@ let actualSize = readStorage(zoomStorageKey, sessionStorage) === 'actual';
 let stageControlsHidden = readStorage(stageControlsStorageKey, sessionStorage) === 'hidden';
 let previewOutput = readNativeOutput(readStorageJson(outputStorageKey))
   ?? (smallScreen.matches && touchPrimary.matches ? mobileNativeOutput : defaultOutput);
+let wallpaperConfig: WallpaperConfig = readSavedWallpaper(readStorageJson(wallpaperStorageKey)) ?? { ...defaultWallpaper };
+let wallpaperBytes: Uint8Array | undefined;
+let wallpaperRevision = 0;
+let solidWallpaperTimer: ReturnType<typeof setTimeout> | undefined;
 
 function say(message: string, error = false) {
   if (message && !error && !toast.hidden && toast.dataset.error === 'true') return;
@@ -578,6 +584,313 @@ function buildSection(title: string, open: boolean, metaText?: string) {
   return { details, body, meta };
 }
 
+const wallpaperSection = buildSection('Wallpaper', false, 'Glacier');
+let wallpaperUiKind: WallpaperKind = wallpaperConfig.kind;
+let wallpaperSolidColor = wallpaperConfig.kind === 'solid' ? wallpaperConfig.color : defaultSolidColor;
+let wallpaperUrlDraft = wallpaperConfig.kind === 'url' ? wallpaperConfig.url : '';
+let wallpaperBusy = false;
+
+const wallpaperSourceSelect = document.createElement('select');
+wallpaperSourceSelect.id = 'wallpaper-source';
+for (const [value, text] of [
+  ['default', 'Glacier (default)'],
+  ['solid', 'Solid color'],
+  ['url', 'Image URL'],
+  ['upload', 'Upload image'],
+] as const) {
+  wallpaperSourceSelect.add(new Option(text, value));
+}
+const wallpaperSourceRow = document.createElement('label');
+wallpaperSourceRow.className = 'control';
+const wallpaperSourceLabel = document.createElement('span');
+wallpaperSourceLabel.textContent = 'Source';
+wallpaperSourceRow.append(wallpaperSourceLabel, wallpaperSourceSelect);
+
+const wallpaperColorInput = document.createElement('input');
+wallpaperColorInput.id = 'wallpaper-color';
+wallpaperColorInput.type = 'color';
+wallpaperColorInput.value = wallpaperSolidColor;
+const wallpaperColorOutput = document.createElement('output');
+wallpaperColorOutput.className = 'mono';
+wallpaperColorOutput.htmlFor = wallpaperColorInput.id;
+wallpaperColorOutput.setAttribute('aria-hidden', 'true');
+wallpaperColorOutput.value = wallpaperSolidColor;
+const wallpaperColorWrap = document.createElement('span');
+wallpaperColorWrap.className = 'color-value';
+wallpaperColorWrap.append(wallpaperColorOutput, wallpaperColorInput);
+const wallpaperSolidRow = document.createElement('label');
+wallpaperSolidRow.className = 'control';
+const wallpaperSolidLabel = document.createElement('span');
+wallpaperSolidLabel.textContent = 'Color';
+wallpaperSolidRow.append(wallpaperSolidLabel, wallpaperColorWrap);
+
+const wallpaperUrlForm = document.createElement('form');
+wallpaperUrlForm.id = 'wallpaper-url-form';
+wallpaperUrlForm.className = 'remote-import';
+const wallpaperUrlInput = document.createElement('input');
+wallpaperUrlInput.id = 'wallpaper-url';
+wallpaperUrlInput.className = 'mono';
+wallpaperUrlInput.type = 'url';
+wallpaperUrlInput.inputMode = 'url';
+wallpaperUrlInput.spellcheck = false;
+wallpaperUrlInput.autocomplete = 'off';
+wallpaperUrlInput.placeholder = 'https://example.com/wallpaper.jpg';
+wallpaperUrlInput.setAttribute('aria-label', 'Wallpaper image URL');
+wallpaperUrlInput.value = wallpaperUrlDraft;
+const wallpaperUrlApply = document.createElement('button');
+wallpaperUrlApply.id = 'wallpaper-url-apply';
+wallpaperUrlApply.type = 'submit';
+wallpaperUrlApply.className = 'btn compact';
+wallpaperUrlApply.textContent = 'Apply';
+wallpaperUrlForm.append(wallpaperUrlInput, wallpaperUrlApply);
+
+const wallpaperUploadRow = document.createElement('div');
+wallpaperUploadRow.id = 'wallpaper-upload-row';
+wallpaperUploadRow.className = 'wallpaper-upload-row';
+const wallpaperUploadButton = document.createElement('button');
+wallpaperUploadButton.id = 'wallpaper-upload';
+wallpaperUploadButton.type = 'button';
+wallpaperUploadButton.className = 'btn compact';
+wallpaperUploadButton.innerHTML = '<svg aria-hidden="true"><use href="#icon-up"/></svg>Choose image';
+const wallpaperFileName = document.createElement('span');
+wallpaperFileName.id = 'wallpaper-file-name';
+wallpaperFileName.className = 'note mono wallpaper-file-name';
+const wallpaperFileInput = document.createElement('input');
+wallpaperFileInput.id = 'wallpaper-file';
+wallpaperFileInput.type = 'file';
+wallpaperFileInput.accept = 'image/*';
+wallpaperFileInput.hidden = true;
+wallpaperUploadRow.append(wallpaperUploadButton, wallpaperFileName, wallpaperFileInput);
+
+const wallpaperFitSelect = document.createElement('select');
+wallpaperFitSelect.id = 'wallpaper-fit';
+for (const mode of wallpaperFitModes) wallpaperFitSelect.add(new Option(mode.label, mode.value));
+const wallpaperFitRow = document.createElement('label');
+wallpaperFitRow.className = 'control';
+const wallpaperFitLabel = document.createElement('span');
+wallpaperFitLabel.textContent = 'Fit mode';
+wallpaperFitRow.append(wallpaperFitLabel, wallpaperFitSelect);
+
+const wallpaperStatus = document.createElement('p');
+wallpaperStatus.id = 'wallpaper-status';
+wallpaperStatus.className = 'note wallpaper-status';
+wallpaperStatus.setAttribute('role', 'status');
+wallpaperStatus.hidden = true;
+
+wallpaperSection.body.append(
+  wallpaperSourceRow,
+  wallpaperSolidRow,
+  wallpaperUrlForm,
+  wallpaperUploadRow,
+  wallpaperFitRow,
+  wallpaperStatus,
+);
+
+function setWallpaperStatus(message: string, error = false) {
+  wallpaperStatus.textContent = message;
+  wallpaperStatus.dataset.error = String(error);
+  wallpaperStatus.hidden = !message;
+}
+
+function wallpaperMetaLabel(config: WallpaperConfig) {
+  if (config.kind === 'default') return 'Glacier';
+  if (config.kind === 'solid') return config.color;
+  if (config.kind === 'upload') return config.name.length > 22 ? config.name.slice(0, 21) + '…' : config.name;
+  try {
+    return new URL(config.url).hostname;
+  } catch {
+    return 'Custom URL';
+  }
+}
+
+function persistWallpaper() {
+  const saved = toSavedWallpaper(wallpaperConfig);
+  if (saved) writeStorage(wallpaperStorageKey, JSON.stringify(saved));
+  else removeStorage(wallpaperStorageKey);
+}
+
+function syncWallpaperUi() {
+  wallpaperSourceSelect.value = wallpaperUiKind;
+  wallpaperSourceSelect.disabled = wallpaperBusy;
+  wallpaperSolidRow.hidden = wallpaperUiKind !== 'solid';
+  wallpaperColorInput.value = wallpaperSolidColor;
+  wallpaperColorInput.disabled = wallpaperBusy;
+  wallpaperColorOutput.value = wallpaperSolidColor;
+  wallpaperUrlForm.hidden = wallpaperUiKind !== 'url';
+  wallpaperUrlInput.disabled = wallpaperBusy;
+  wallpaperUrlApply.disabled = wallpaperBusy || !wallpaperUrlInput.value.trim();
+  wallpaperUrlApply.textContent = wallpaperBusy && wallpaperUiKind === 'url' ? 'Loading…' : 'Apply';
+  wallpaperUploadRow.hidden = wallpaperUiKind !== 'upload';
+  wallpaperUploadButton.disabled = wallpaperBusy;
+  wallpaperFileName.textContent = wallpaperConfig.kind === 'upload' ? wallpaperConfig.name : 'No image selected';
+  wallpaperFitRow.hidden = wallpaperUiKind === 'solid';
+  wallpaperFitSelect.value = wallpaperConfig.fitMode;
+  wallpaperFitSelect.disabled = wallpaperBusy;
+  if (wallpaperSection.meta) wallpaperSection.meta.textContent = wallpaperMetaLabel(wallpaperConfig);
+}
+
+async function applyWallpaperState(
+  next: WallpaperConfig,
+  bytes: Uint8Array | undefined,
+  options: { save?: boolean; clearRemote?: boolean; rev?: number } = {},
+) {
+  const rev = options.rev ?? ++wallpaperRevision;
+  if (rev !== wallpaperRevision) return;
+  wallpaperConfig = next;
+  wallpaperBytes = bytes;
+  wallpaperUiKind = next.kind;
+  if (next.kind === 'solid') wallpaperSolidColor = next.color;
+  if (next.kind === 'url') {
+    wallpaperUrlDraft = next.url;
+    wallpaperUrlInput.value = next.url;
+  }
+  if (options.save !== false) persistWallpaper();
+  if (options.clearRemote) clearRemoteLink();
+  syncWallpaperUi();
+  const desktop = native;
+  if (desktop) {
+    const fitOverride: WallpaperFitMode | undefined = next.kind === 'default' && next.fitMode === 'cover'
+      ? undefined : effectiveFitMode(next);
+    await desktop.applyWallpaper(bytes, fitOverride);
+  }
+}
+
+async function applySavedWallpaper(saved: SavedWallpaper, clearRemote = false) {
+  const rev = ++wallpaperRevision;
+  setWallpaperStatus('');
+  if (saved.kind === 'default') {
+    await applyWallpaperState({ kind: 'default', fitMode: saved.fitMode }, undefined, { save: true, clearRemote, rev });
+    return;
+  }
+  if (saved.kind === 'solid') {
+    const bytes = await renderSolidWallpaper(saved.color);
+    await applyWallpaperState(saved, bytes, { save: true, clearRemote, rev });
+    return;
+  }
+  wallpaperBusy = true;
+  syncWallpaperUi();
+  try {
+    const { bytes, url } = await loadUrlWallpaper(saved.url);
+    await applyWallpaperState({ kind: 'url', url, fitMode: saved.fitMode }, bytes, { save: true, clearRemote, rev });
+  } finally {
+    wallpaperBusy = false;
+    syncWallpaperUi();
+  }
+}
+
+async function prepareInitialWallpaper() {
+  if (wallpaperConfig.kind === 'default' || wallpaperConfig.kind === 'upload') return;
+  const rev = wallpaperRevision;
+  const initial = wallpaperConfig;
+  try {
+    if (initial.kind === 'solid') {
+      const bytes = await renderSolidWallpaper(initial.color);
+      if (wallpaperRevision === rev) wallpaperBytes = bytes;
+    } else if (initial.kind === 'url') {
+      const { bytes } = await loadUrlWallpaper(initial.url);
+      if (wallpaperRevision === rev) wallpaperBytes = bytes;
+    }
+  } catch (error) {
+    if (wallpaperRevision !== rev) return;
+    wallpaperConfig = { ...defaultWallpaper };
+    wallpaperBytes = undefined;
+    wallpaperUiKind = 'default';
+    setWallpaperStatus(messageOf(error), true);
+  } finally {
+    if (wallpaperRevision === rev) syncWallpaperUi();
+  }
+}
+
+wallpaperSourceSelect.addEventListener('change', () => {
+  const nextKind = wallpaperSourceSelect.value as WallpaperKind;
+  setWallpaperStatus('');
+  clearTimeout(solidWallpaperTimer);
+  wallpaperUiKind = nextKind;
+  syncWallpaperUi();
+  if (nextKind === 'default') {
+    void applyWallpaperState({ kind: 'default', fitMode: wallpaperConfig.fitMode }, undefined, { clearRemote: true }).catch(error => setWallpaperStatus(messageOf(error), true));
+  } else if (nextKind === 'solid') {
+    void applySavedWallpaper({ kind: 'solid', color: wallpaperSolidColor, fitMode: wallpaperConfig.fitMode }, true).catch(error => setWallpaperStatus(messageOf(error), true));
+  } else if (nextKind === 'url') {
+    wallpaperUrlInput.focus();
+  }
+});
+
+wallpaperColorInput.addEventListener('input', () => {
+  const color = normalizeWallpaperColor(wallpaperColorInput.value);
+  if (!color) return;
+  wallpaperSolidColor = color;
+  wallpaperColorOutput.value = color;
+  if (wallpaperSection.meta) wallpaperSection.meta.textContent = color;
+  setWallpaperStatus('');
+  clearTimeout(solidWallpaperTimer);
+  const rev = ++wallpaperRevision;
+  solidWallpaperTimer = setTimeout(() => {
+    void renderSolidWallpaper(color)
+      .then(bytes => applyWallpaperState({ kind: 'solid', color, fitMode: wallpaperConfig.fitMode }, bytes, { clearRemote: true, rev }))
+      .catch(error => setWallpaperStatus(messageOf(error), true));
+  }, 80);
+});
+
+wallpaperUrlInput.addEventListener('input', () => {
+  wallpaperUrlDraft = wallpaperUrlInput.value;
+  wallpaperUrlApply.disabled = wallpaperBusy || !wallpaperUrlInput.value.trim();
+});
+
+wallpaperUrlForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (wallpaperBusy) return;
+  setWallpaperStatus('');
+  const raw = wallpaperUrlInput.value.trim();
+  const rev = ++wallpaperRevision;
+  wallpaperBusy = true;
+  syncWallpaperUi();
+  void (async () => {
+    try {
+      const { bytes, url } = await loadUrlWallpaper(raw);
+      await applyWallpaperState({ kind: 'url', url, fitMode: wallpaperConfig.fitMode }, bytes, { clearRemote: true, rev });
+      say('Wallpaper applied');
+    } catch (error) {
+      setWallpaperStatus(messageOf(error), true);
+    } finally {
+      wallpaperBusy = false;
+      syncWallpaperUi();
+    }
+  })();
+});
+
+wallpaperUploadButton.addEventListener('click', () => wallpaperFileInput.click());
+wallpaperFileInput.addEventListener('change', () => {
+  const selected = wallpaperFileInput.files?.[0];
+  wallpaperFileInput.value = '';
+  if (!selected || wallpaperBusy) return;
+  setWallpaperStatus('');
+  const rev = ++wallpaperRevision;
+  wallpaperBusy = true;
+  syncWallpaperUi();
+  void (async () => {
+    try {
+      const { bytes, name } = await loadUploadedWallpaper(selected);
+      await applyWallpaperState({ kind: 'upload', name, fitMode: wallpaperConfig.fitMode }, bytes, { clearRemote: true, rev });
+      say('Wallpaper applied');
+    } catch (error) {
+      setWallpaperStatus(messageOf(error), true);
+    } finally {
+      wallpaperBusy = false;
+      syncWallpaperUi();
+    }
+  })();
+});
+
+wallpaperFitSelect.addEventListener('change', () => {
+  if (!isWallpaperFitMode(wallpaperFitSelect.value)) return;
+  const fitMode = wallpaperFitSelect.value;
+  setWallpaperStatus('');
+  const next: WallpaperConfig = { ...wallpaperConfig, fitMode };
+  void applyWallpaperState(next, wallpaperBytes, { clearRemote: true }).catch(error => setWallpaperStatus(messageOf(error), true));
+});
+syncWallpaperUi();
+
 for (const [title, members, open] of [
   ['Tiling', ['layout', 'innerGap', 'outerGap'], true],
   ['Window frame', ['rounding', 'roundingPower', 'borderSize', 'activeBorder', 'inactiveBorder'], false],
@@ -609,6 +922,9 @@ for (const [title, members, open] of [
     }
   }
   controls.append(details);
+  if (title === 'Transparency and blur') {
+    controls.append(wallpaperSection.details);
+  }
   if (title === 'Tiling') {
     for (const layout of Object.keys(layoutStrategyMeta) as WorkspaceLayout[]) {
       const spec = layoutStrategyMeta[layout];
@@ -898,6 +1214,7 @@ async function load(
   greeter?: GreeterSource,
   waybar?: WaybarSource,
   overrideAppearance = true,
+  wallpaper?: SavedWallpaper,
 ) {
   const nextBindings = source ? inspectSource(source).hardware : {};
   await reloadNativeSource(source, loaded, nextBindings, rules, overrideAppearance);
@@ -923,6 +1240,9 @@ async function load(
     if (native && waybarPreferred) await chooseWaybar(false);
     else waybarPreferred = false;
     showSourceFiles();
+  }
+  if (wallpaper) {
+    await applySavedWallpaper(wallpaper, false).catch(error => setWallpaperStatus(messageOf(error), true));
   }
   if (greeter) greeterPanel.loadApplied(greeter);
 }
@@ -1002,8 +1322,19 @@ async function resetToDefaults() {
     appliedHash = '';
     removeStorage(barStorageKey);
     removeStorage(outputStorageKey);
+    removeStorage(wallpaperStorageKey);
     removeStorage(zoomStorageKey, sessionStorage);
     removeStorage(stageControlsStorageKey, sessionStorage);
+    clearTimeout(solidWallpaperTimer);
+    wallpaperRevision++;
+    wallpaperConfig = { ...defaultWallpaper };
+    wallpaperBytes = undefined;
+    wallpaperUiKind = 'default';
+    wallpaperSolidColor = defaultSolidColor;
+    wallpaperUrlDraft = '';
+    wallpaperUrlInput.value = '';
+    setWallpaperStatus('');
+    syncWallpaperUi();
     actualSize = false;
     native?.setActualSize(false);
     updateZoomButton();
@@ -1029,6 +1360,7 @@ async function resetToDefaults() {
       previewOutput = targetOutput;
       showOutput(targetOutput);
       showPreviewReport(undefined);
+      await native.applyWallpaper(undefined, undefined);
       await native.applySource(undefined, { ...sample }, {}, [], true);
       showHardware(initialHardware);
     } else {
@@ -1106,7 +1438,7 @@ function showSelectedSource() {
   note.textContent = waybar ? (waybarFonts.size ? `${waybarFonts.size} local font files selected.` : 'Open a config with its CSS and any local font files.')
     : key === '@preview' ? 'Live appearance, display, workspace rules and active keybinds.'
     : /^(?:hyprlock)(?:[-.])/i.test(key) ? 'The preview applies clock size, blur and brightness.'
-      : /^(?:hyprpaper)(?:[-.])/i.test(key) ? 'Fit mode and splash apply to the bundled wallpaper.' : '';
+      : /^(?:hyprpaper)(?:[-.])/i.test(key) ? 'Fit mode and splash apply to the preview wallpaper (configure it in Settings).' : '';
   note.hidden = !note.textContent;
   syncSourceText(true);
   sourceText.scrollTop = sourceText.scrollLeft = 0;
@@ -1251,7 +1583,7 @@ async function loadRemote(ref: RemoteRef, updateUrl: boolean) {
   try {
     const result = await importRemote(ref);
     setStageBusy('');
-    await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot));
+    await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot), result.wallpaper);
     if (!result.source && result.waybar) showSourceFiles('@waybar:' + result.waybar.entry);
     remoteShareHash = result.shareHash;
     if (updateUrl) history.replaceState(null, '', result.shareHash);
@@ -1322,7 +1654,7 @@ file.addEventListener('change', () => {
       if (first.size > maxPreviewBytes) throw new Error('That file exceeds the preview size limit.');
       const snapshot = readSnapshot(await first.text());
       clearRemoteLink();
-      await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter, snapshot.waybar);
+      await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter, snapshot.waybar, true, snapshot.wallpaper);
       setView('appearance');
       await showUploadedGreeter();
       say('Preview opened');
@@ -1872,7 +2204,12 @@ async function startNative() {
       renderSession();
     }, message => stopSession(message), observeBindInput, statusBarFailed, {
       source: appliedSource.text.trim() || appliedSource.modules?.length || appliedSource.companions?.length ? appliedSource : undefined,
-      workspaceRules, overrideAppearance: appearanceOverridden, notify: receivePreviewMessage,
+      workspaceRules, overrideAppearance: appearanceOverridden,
+      wallpaper: {
+        bytes: wallpaperBytes,
+        fitMode: wallpaperConfig.kind === 'default' && wallpaperConfig.fitMode === 'cover' ? undefined : effectiveFitMode(wallpaperConfig),
+      },
+      notify: receivePreviewMessage,
     }, {
       stage: showBootStep,
       output: lines => { bootLog.textContent = lines.join('\n'); },
@@ -2206,7 +2543,8 @@ function snapshot(): Snapshot {
   }
   const greeter = includeAll && (greeterPanel.applied.toml || greeterPanel.applied.command) ? greeterPanel.applied : undefined;
   const waybar = includeAll && waybarPreferred ? appliedWaybar : undefined;
-  return { version: 1, appearance: { ...appearance }, source, workspaceRules: workspaceRules.length ? workspaceRules : undefined, greeter, waybar };
+  const wallpaper = toSavedWallpaper(wallpaperConfig);
+  return { version: 1, appearance: { ...appearance }, source, workspaceRules: workspaceRules.length ? workspaceRules : undefined, greeter, waybar, wallpaper };
 }
 
 function hasCustomConfig() {
@@ -2240,6 +2578,9 @@ async function updateShare() {
       : '';
     if (includeSource.checked && waybarPreferred && appliedWaybarFonts.size) {
       shareNote.textContent += ' Waybar fonts stay in this session.';
+    }
+    if (wallpaperConfig.kind === 'upload') {
+      shareNote.textContent += ' Uploaded wallpaper stays in this session.';
     }
   } catch (error) {
     if (revision === shareRevision) shareNote.textContent = error instanceof Error ? error.message : 'Could not create a preview link.';
@@ -2313,7 +2654,7 @@ async function loadHash() {
     const shared = await fromHash(location.hash);
     if (shared) {
       remoteShareHash = undefined;
-      await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter, shared.waybar);
+      await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter, shared.waybar, true, shared.wallpaper);
       appliedHash = location.hash;
       setView('appearance');
       say('Shared preview loaded.');
@@ -2330,7 +2671,7 @@ const initialSession = coiReloading.then(async reloading => {
     prewarmGuest(previewOutput);
     if (waybarPreferred) prewarmWaybar();
   }
-  await loadHash();
+  await Promise.all([loadHash(), prepareInitialWallpaper()]);
   if (previewAvailable) return runNativeAction(startNative);
 });
 window.addEventListener('hashchange', () => {

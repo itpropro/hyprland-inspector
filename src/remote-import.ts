@@ -4,6 +4,7 @@ import { readGreeterSource, type GreeterSource } from './greeter-config';
 import { maxPreviewBytes, readSnapshot } from './share';
 import { waybarDefaults } from './status-bars';
 import { compileWaybar, maxWaybarBytes, maxWaybarFiles, readWaybarSource, waybarFileKind, waybarReferences, type WaybarSource } from './waybar-config';
+import type { SavedWallpaper } from './wallpaper';
 import type { WorkspaceRule } from './workspaces';
 
 export type RemoteRef =
@@ -17,6 +18,7 @@ export interface RemoteImportResult {
   source?: ConfigSource;
   waybar?: WaybarSource;
   greeter?: GreeterSource;
+  wallpaper?: SavedWallpaper;
   workspaceRules?: WorkspaceRule[];
   isSnapshot?: boolean;
   shareHash: string;
@@ -696,6 +698,7 @@ async function importGitHubGist(
         source: snap.source,
         waybar: snap.waybar,
         greeter: snap.greeter,
+        wallpaper: snap.wallpaper,
         workspaceRules: snap.workspaceRules,
         isSnapshot: true,
         shareHash: formatRemoteHash(ref),
@@ -775,6 +778,7 @@ async function importRemoteUrl(
       source: snap.source,
       waybar: snap.waybar,
       greeter: snap.greeter,
+      wallpaper: snap.wallpaper,
       workspaceRules: snap.workspaceRules,
       isSnapshot: true,
       shareHash: formatRemoteHash(ref),

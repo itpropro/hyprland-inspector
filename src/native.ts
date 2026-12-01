@@ -3,7 +3,7 @@ import { appearanceDiffLua, appearanceLua, record, type Appearance } from './app
 import { wireBindInput, type BindInputObserver } from './bind-keys';
 import { prepareBrowserGreeter } from './browser-greeter';
 import { stageBrowserSource, watchBrowserSource } from './browser-source';
-import { companionFile, lockConfig, safePaperConfig } from './companion-config';
+import { companionFile, lockConfig, previewWallpaper, safePaperConfig } from './companion-config';
 import type { ConfigSource } from './config';
 import type { GreeterSource } from './greeter-config';
 import { startEventBridge, startHyprBridge, type HyprBridge } from './guest-ipc';
@@ -12,6 +12,7 @@ import type { HardwareControl, HardwareState, NativeOutput } from './native-sett
 import type { PreviewMessage } from './preview-events';
 import { createPreviewHardware, safeLockStyle } from './preview-source';
 import { waybarAsset, waybarDefaults } from './status-bars';
+import type { WallpaperFitMode } from './wallpaper';
 import type { WaybarPreview } from './waybar-config';
 import { workspaceRulesLua, type WorkspaceRule } from './workspaces';
 
@@ -353,7 +354,13 @@ export async function openNative(
   onDisconnect: (reason: string) => void,
   onInput: BindInputObserver | undefined,
   onBarFailure: (error: unknown) => void,
-  previewConfig?: { source?: ConfigSource; workspaceRules: WorkspaceRule[]; overrideAppearance: boolean; notify(message: PreviewMessage): void },
+  previewConfig?: {
+    source?: ConfigSource;
+    workspaceRules: WorkspaceRule[];
+    overrideAppearance: boolean;
+    wallpaper?: { bytes?: Uint8Array; fitMode?: WallpaperFitMode };
+    notify(message: PreviewMessage): void;
+  },
   boot?: BootObserver,
 ) {
   const viewport = container.parentElement;
@@ -401,7 +408,26 @@ export async function openNative(
   let lockConfigPath = `${liveMount}/lock-0.conf`;
   let workspaceRulesPath = `${liveMount}/workspaces-0.lua`;
   let currentPaperText = '';
+  let wallpaperSeq = 0;
+  let stagedWallpaperFile: string | undefined;
+  let wallpaperPath = previewWallpaper;
+  let wallpaperFitMode: WallpaperFitMode | undefined = previewConfig?.wallpaper?.fitMode;
   let hyprBridge: HyprBridge | undefined;
+
+  function stageWallpaper(bytes?: Uint8Array) {
+    const previous = stagedWallpaperFile;
+    if (bytes) {
+      const name = `/wallpaper-${++wallpaperSeq}.jpg`;
+      liveFs.writeFile(name, bytes, { mode: 0o600 });
+      stagedWallpaperFile = name;
+      wallpaperPath = liveMount + name;
+    } else {
+      stagedWallpaperFile = undefined;
+      wallpaperPath = previewWallpaper;
+    }
+    return previous;
+  }
+  if (previewConfig?.wallpaper?.bytes) stageWallpaper(previewConfig.wallpaper.bytes);
   let watcher: ReturnType<typeof watchBrowserSource> | undefined;
   const apps = new Set<Subprocess>();
   const hardware = createPreviewHardware();
@@ -650,8 +676,8 @@ export async function openNative(
     if (previousRunDir) liveFs.rm('/' + previousRunDir, { recursive: true, force: true });
     previousRunDir = staged.dir;
 
-    const styledLock = safeLockStyle(lockConfig, next.source);
-    const paperText = safePaperConfig(companionFile(next.source, 'hyprpaper')?.text ?? '');
+    const styledLock = safeLockStyle(lockConfig, next.source, wallpaperPath);
+    const paperText = safePaperConfig(companionFile(next.source, 'hyprpaper')?.text ?? '', wallpaperPath, wallpaperFitMode);
     currentPaperText = paperText;
     const cSeq = ++companionSeq;
     lockConfigPath = `${liveMount}/${staged.dir}/lock-${cSeq}.conf`;
@@ -803,8 +829,8 @@ export async function openNative(
         hardware.setBindings(nextBindings);
       },
       async applyCompanions(source: ConfigSource) {
-        const styledLock = safeLockStyle(lockConfig, source);
-        const paperText = safePaperConfig(companionFile(source, 'hyprpaper')?.text ?? '');
+        const styledLock = safeLockStyle(lockConfig, source, wallpaperPath);
+        const paperText = safePaperConfig(companionFile(source, 'hyprpaper')?.text ?? '', wallpaperPath, wallpaperFitMode);
         const cSeq = ++companionSeq;
         const dir = previousRunDir ?? `run-${runSeq}`;
         lockConfigPath = `${liveMount}/${dir}/lock-${cSeq}.conf`;
@@ -814,10 +840,31 @@ export async function openNative(
           const paperPath = `${liveMount}/${dir}/paper-${cSeq}.conf`;
           liveFs.writeFile(`/${dir}/paper-${cSeq}.conf`, paperText, { mode: 0o600 });
           const oldPaper = paperProcess;
-          paperProcess = await launch('hyprpaper', ['--config', paperPath]);
+          paperProcess = undefined;
           await stopProcess(oldPaper);
+          paperProcess = await launch('hyprpaper', ['--config', paperPath]);
         }
         current = { ...current, source };
+      },
+      async applyWallpaper(bytes: Uint8Array | undefined, fitMode: WallpaperFitMode | undefined) {
+        const previousFile = stageWallpaper(bytes);
+        wallpaperFitMode = fitMode;
+        const styledLock = safeLockStyle(lockConfig, current.source, wallpaperPath);
+        const paperText = safePaperConfig(companionFile(current.source, 'hyprpaper')?.text ?? '', wallpaperPath, wallpaperFitMode);
+        const cSeq = ++companionSeq;
+        const dir = previousRunDir ?? `run-${runSeq}`;
+        lockConfigPath = `${liveMount}/${dir}/lock-${cSeq}.conf`;
+        liveFs.writeFile(`/${dir}/lock-${cSeq}.conf`, styledLock.config, { mode: 0o600 });
+        if (paperText !== currentPaperText) {
+          currentPaperText = paperText;
+          const paperPath = `${liveMount}/${dir}/paper-${cSeq}.conf`;
+          liveFs.writeFile(`/${dir}/paper-${cSeq}.conf`, paperText, { mode: 0o600 });
+          const oldPaper = paperProcess;
+          paperProcess = undefined;
+          await stopProcess(oldPaper);
+          paperProcess = await launch('hyprpaper', ['--config', paperPath]);
+        }
+        if (previousFile) liveFs.rm(previousFile, { force: true });
       },
       async applySource(source: ConfigSource | undefined, values: Appearance, nextBindings: HardwareBindings, workspaceRules: WorkspaceRule[], overridden: boolean) {
         await replaceDesktop({ ...current, source, appearance: values, bindings: nextBindings, workspaceRules, overridden });
