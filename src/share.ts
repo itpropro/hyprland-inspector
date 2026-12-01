@@ -2,20 +2,25 @@ import { defaults, keys, readAppearance, record, type Appearance } from './appea
 import { type ConfigSource, maxConfigBytes, readPreviewSource } from './config';
 import { readWorkspaceRules, type WorkspaceRule } from './workspaces';
 import { readGreeterSource, type GreeterSource } from './greeter-config';
+import { readNativeOutput, type NativeOutput } from './native-settings';
 import { maxWaybarBytes, readWaybarSource, type WaybarSource } from './waybar-config';
 import { readSavedWallpaper, type SavedWallpaper } from './wallpaper';
 
 export const maxPreviewBytes = maxConfigBytes * 2 + maxWaybarBytes * 2 + 80 * 1024;
 const maxFragment = 16000;
 const prefix = '#preview=';
+export type StatusBarChoice = 'off' | 'waybar';
 export interface Snapshot {
   version: 1;
   appearance: Appearance;
   source?: ConfigSource;
   workspaceRules?: WorkspaceRule[];
   greeter?: GreeterSource;
+  greeterAtBoot?: boolean;
   waybar?: WaybarSource;
+  statusBar?: StatusBarChoice;
   wallpaper?: SavedWallpaper;
+  output?: NativeOutput;
 }
 
 function compactAppearance(appearance: Appearance): Partial<Appearance> {
@@ -45,11 +50,18 @@ export function readSnapshot(raw: string): Snapshot {
   if (data.workspaceRules !== undefined && !workspaceRules) throw new Error('The preview has invalid workspace rules.');
   const greeter = data.greeter === undefined ? undefined : readGreeterSource(data.greeter);
   if (data.greeter !== undefined && !greeter) throw new Error('The preview has an invalid greeter configuration.');
+  const greeterAtBoot = data.greeterAtBoot === undefined ? undefined : typeof data.greeterAtBoot === 'boolean' ? data.greeterAtBoot : null;
+  if (greeterAtBoot === null) throw new Error('The preview has an invalid greeter setting.');
   const waybar = data.waybar === undefined ? undefined : readWaybarSource(data.waybar);
   if (data.waybar !== undefined && !waybar) throw new Error('The preview has invalid Waybar files.');
+  const statusBar = data.statusBar === undefined ? undefined
+    : data.statusBar === 'off' || data.statusBar === 'waybar' ? data.statusBar : null;
+  if (statusBar === null) throw new Error('The preview has an invalid status bar setting.');
   const wallpaper = data.wallpaper === undefined ? undefined : readSavedWallpaper(data.wallpaper);
   if (data.wallpaper !== undefined && !wallpaper) throw new Error('The preview has an invalid wallpaper configuration.');
-  return { version: 1, appearance, source, workspaceRules, greeter, waybar, wallpaper };
+  const output = data.output === undefined ? undefined : readNativeOutput(data.output);
+  if (data.output !== undefined && !output) throw new Error('The preview has invalid display settings.');
+  return { version: 1, appearance, source, workspaceRules, greeter, greeterAtBoot, waybar, statusBar, wallpaper, output };
 }
 
 export function makeRemoteLink(base: string, shareHash: string): string {

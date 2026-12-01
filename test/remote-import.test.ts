@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { defaults } from '../src/appearance';
 import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput } from '../src/remote-import';
-import { fromHash, makeLink, makeRemoteLink } from '../src/share';
+import { fromHash, makeLink, makeRemoteLink, readSnapshot } from '../src/share';
 import { waybarDefaults } from '../src/status-bars';
 import { compileWaybar } from '../src/waybar-config';
 
@@ -182,10 +182,17 @@ test('round-trips compact deflate-raw preview links and canonical remote links',
         'style.css': 'window#waybar { color: #fff; }',
       },
     },
+    output: { width: 2560, height: 1440, scale: 1.25 },
+    statusBar: 'waybar' as const,
+    greeterAtBoot: true,
   };
   const link = await makeLink('https://example.org/inspector/', snapshot);
   expect(link).toContain('#preview=');
   expect(await fromHash(new URL(link).hash)).toEqual(snapshot);
+
+  expect(() => readSnapshot(JSON.stringify({ version: 1, appearance: defaults, output: { width: 99999, height: 1080, scale: 1 } }))).toThrow('invalid display');
+  expect(() => readSnapshot(JSON.stringify({ version: 1, appearance: defaults, statusBar: 'polybar' }))).toThrow('invalid status bar');
+  expect(() => readSnapshot(JSON.stringify({ version: 1, appearance: defaults, greeterAtBoot: 'yes' }))).toThrow('invalid greeter');
 
   expect(makeRemoteLink('https://example.org/inspector/#old', '#gh=alice/dots')).toBe('https://example.org/inspector/#gh=alice/dots');
 });

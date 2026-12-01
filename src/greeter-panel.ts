@@ -224,11 +224,17 @@ export function wireGreeterPanel(callbacks: GreeterPanelCallbacks) {
       clearError();
       renderDraft();
     },
-    loadApplied(source: GreeterSource) {
+    loadApplied(source: GreeterSource, nextEnabled?: boolean) {
+      if (nextEnabled !== undefined) enabled = nextEnabled;
       applied = { ...source };
       draft = { ...source };
       persist();
       clearError();
+      renderDraft();
+    },
+    setEnabled(nextEnabled: boolean) {
+      enabled = nextEnabled;
+      persist();
       renderDraft();
     },
     async loadUploadedToml(toml: string) {

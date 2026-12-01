@@ -1,7 +1,8 @@
 import { defaults, record, sample, utf8Length, type Appearance } from './appearance';
 import { configBytes, inspectSource, isConfigFilename, maxConfigBytes, readPreviewSource, type ConfigFormat, type ConfigSource } from './config';
 import { readGreeterSource, type GreeterSource } from './greeter-config';
-import { maxPreviewBytes, readSnapshot } from './share';
+import type { NativeOutput } from './native-settings';
+import { maxPreviewBytes, readSnapshot, type StatusBarChoice } from './share';
 import { waybarDefaults } from './status-bars';
 import { compileWaybar, maxWaybarBytes, maxWaybarFiles, readWaybarSource, waybarFileKind, waybarReferences, type WaybarSource } from './waybar-config';
 import type { SavedWallpaper } from './wallpaper';
@@ -17,8 +18,11 @@ export interface RemoteImportResult {
   appearance: Appearance;
   source?: ConfigSource;
   waybar?: WaybarSource;
+  statusBar?: StatusBarChoice;
   greeter?: GreeterSource;
+  greeterAtBoot?: boolean;
   wallpaper?: SavedWallpaper;
+  output?: NativeOutput;
   workspaceRules?: WorkspaceRule[];
   isSnapshot?: boolean;
   shareHash: string;
@@ -697,8 +701,11 @@ async function importGitHubGist(
         appearance: snap.appearance,
         source: snap.source,
         waybar: snap.waybar,
+        statusBar: snap.statusBar,
         greeter: snap.greeter,
+        greeterAtBoot: snap.greeterAtBoot,
         wallpaper: snap.wallpaper,
+        output: snap.output,
         workspaceRules: snap.workspaceRules,
         isSnapshot: true,
         shareHash: formatRemoteHash(ref),
@@ -777,8 +784,11 @@ async function importRemoteUrl(
       appearance: snap.appearance,
       source: snap.source,
       waybar: snap.waybar,
+      statusBar: snap.statusBar,
       greeter: snap.greeter,
+      greeterAtBoot: snap.greeterAtBoot,
       wallpaper: snap.wallpaper,
+      output: snap.output,
       workspaceRules: snap.workspaceRules,
       isSnapshot: true,
       shareHash: formatRemoteHash(ref),

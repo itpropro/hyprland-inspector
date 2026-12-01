@@ -14,7 +14,7 @@ import { canStartNative, checkGreeter, monitorLua, openNative, prewarmGuest, pre
 import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeOutput, type HardwareControl, type HardwareState, type NativeOutput } from './native-settings';
 import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
 import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, type RemoteRef } from './remote-import';
-import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, readSnapshot, type Snapshot } from './share';
+import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, readSnapshot, type Snapshot, type StatusBarChoice } from './share';
 import { waybarAsset, waybarDefaults } from './status-bars';
 import { readStorage, readStorageJson, removeStorage, writeStorage } from './storage';
 import { compileWaybar, maxWaybarBytes, maxWaybarFiles, maxWaybarFontBytes, readWaybarSource, waybarFileKind, type WaybarPreview, type WaybarSource } from './waybar-config';
@@ -270,6 +270,7 @@ const greeterPanel = wireGreeterPanel({
     renderSession();
   },
   onToggleEnabled: async enabled => {
+    clearRemoteLink();
     if (enabled && native) await enterScene('greeter');
     else if (!enabled && scene === 'greeter') await enterScene('desktop');
   },
@@ -1215,6 +1216,7 @@ async function load(
   waybar?: WaybarSource,
   overrideAppearance = true,
   wallpaper?: SavedWallpaper,
+  session?: { output?: NativeOutput; statusBar?: StatusBarChoice; greeterAtBoot?: boolean },
 ) {
   const nextBindings = source ? inspectSource(source).hardware : {};
   await reloadNativeSource(source, loaded, nextBindings, rules, overrideAppearance);
@@ -1227,24 +1229,47 @@ async function load(
   loadAppearance(loaded, false);
   if (tab === 'appearance') controls.scrollTop = 0;
   else resetControlsScroll = true;
-  if (waybar) {
+  if (session?.output) {
+    const nextOutput = session.output;
+    if (native && (previewOutput.width !== nextOutput.width || previewOutput.height !== nextOutput.height || previewOutput.scale !== nextOutput.scale)) {
+      await native.resize(nextOutput);
+    }
+    previewOutput = nextOutput;
+    writeStorage(outputStorageKey, JSON.stringify(nextOutput));
+    showOutput(nextOutput);
+    syncSourceText();
+  }
+  if (waybar && session?.statusBar !== 'off') {
     await applyWaybar(waybar, noWaybarFonts);
     showSourceFiles();
-  } else if (appliedWaybar) {
-    waybarSource = structuredClone(defaultWaybar);
-    appliedWaybar = undefined;
-    waybarPreview = undefined;
-    waybarFonts = appliedWaybarFonts = noWaybarFonts;
-    waybarDirty = false;
-    waybarStatus = '';
-    if (native && waybarPreferred) await chooseWaybar(false);
-    else waybarPreferred = false;
-    showSourceFiles();
+  } else {
+    const hadAppliedWaybar = Boolean(appliedWaybar);
+    if (hadAppliedWaybar || session?.statusBar !== undefined) {
+      waybarSource = structuredClone(defaultWaybar);
+      appliedWaybar = undefined;
+      waybarPreview = undefined;
+      waybarFonts = appliedWaybarFonts = noWaybarFonts;
+      waybarDirty = false;
+      waybarStatus = '';
+      showSourceFiles();
+    }
+    if (session?.statusBar === 'waybar' && hasWaybar) {
+      if (native) await chooseWaybar(true, undefined);
+      else {
+        rememberWaybar(true);
+        prewarmWaybar();
+      }
+    } else if (session?.statusBar === 'off' || hadAppliedWaybar) {
+      if (native && waybarPreferred) await chooseWaybar(false);
+      else rememberWaybar(false);
+    }
   }
   if (wallpaper) {
     await applySavedWallpaper(wallpaper, false).catch(error => setWallpaperStatus(messageOf(error), true));
   }
-  if (greeter) greeterPanel.loadApplied(greeter);
+  if (greeter) greeterPanel.loadApplied(greeter, session?.greeterAtBoot);
+  else if (session?.greeterAtBoot !== undefined) greeterPanel.setEnabled(session.greeterAtBoot);
+  if (native && session?.greeterAtBoot === true) await enterScene('greeter');
 }
 
 function checkConfigSize(source: ConfigSource) {
@@ -1583,7 +1608,8 @@ async function loadRemote(ref: RemoteRef, updateUrl: boolean) {
   try {
     const result = await importRemote(ref);
     setStageBusy('');
-    await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot), result.wallpaper);
+    await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot), result.wallpaper,
+      result.isSnapshot ? { output: result.output, statusBar: result.statusBar, greeterAtBoot: result.greeterAtBoot } : undefined);
     if (!result.source && result.waybar) showSourceFiles('@waybar:' + result.waybar.entry);
     remoteShareHash = result.shareHash;
     if (updateUrl) history.replaceState(null, '', result.shareHash);
@@ -1654,7 +1680,8 @@ file.addEventListener('change', () => {
       if (first.size > maxPreviewBytes) throw new Error('That file exceeds the preview size limit.');
       const snapshot = readSnapshot(await first.text());
       clearRemoteLink();
-      await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter, snapshot.waybar, true, snapshot.wallpaper);
+      await load(snapshot.appearance, first.name, snapshot.source, snapshot.workspaceRules, snapshot.greeter, snapshot.waybar, true, snapshot.wallpaper,
+        { output: snapshot.output, statusBar: snapshot.statusBar, greeterAtBoot: snapshot.greeterAtBoot });
       setView('appearance');
       await showUploadedGreeter();
       say('Preview opened');
@@ -2183,6 +2210,7 @@ async function chooseWaybar(enabled: boolean, preview = waybarPreview) {
 
 barSelect.addEventListener('change', () => {
   const enabled = barSelect.value === 'waybar';
+  clearRemoteLink();
   void runNativeAction(() => chooseWaybar(enabled));
 });
 
@@ -2452,6 +2480,7 @@ async function applyDisplay(output: NativeOutput | undefined) {
     await desktop.resize(output);
     previewOutput = output;
     writeStorage(outputStorageKey, JSON.stringify(output));
+    clearRemoteLink();
     showOutput(output);
     syncSourceText();
     displayPopover.hidePopover();
@@ -2542,9 +2571,23 @@ function snapshot(): Snapshot {
       ? appliedSource : { format: 'lua', text: appearanceLua(appearance) };
   }
   const greeter = includeAll && (greeterPanel.applied.toml || greeterPanel.applied.command) ? greeterPanel.applied : undefined;
+  const greeterAtBoot = greeterPanel.enabled || undefined;
   const waybar = includeAll && waybarPreferred ? appliedWaybar : undefined;
+  const statusBar: StatusBarChoice = waybarPreferred ? 'waybar' : 'off';
   const wallpaper = toSavedWallpaper(wallpaperConfig);
-  return { version: 1, appearance: { ...appearance }, source, workspaceRules: workspaceRules.length ? workspaceRules : undefined, greeter, waybar, wallpaper };
+  const output: NativeOutput = { ...previewOutput };
+  return {
+    version: 1,
+    appearance: { ...appearance },
+    source,
+    workspaceRules: workspaceRules.length ? workspaceRules : undefined,
+    greeter,
+    greeterAtBoot,
+    waybar,
+    statusBar,
+    wallpaper,
+    output,
+  };
 }
 
 function hasCustomConfig() {
@@ -2654,7 +2697,8 @@ async function loadHash() {
     const shared = await fromHash(location.hash);
     if (shared) {
       remoteShareHash = undefined;
-      await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter, shared.waybar, true, shared.wallpaper);
+      await load(shared.appearance, 'Shared preview', shared.source, shared.workspaceRules, shared.greeter, shared.waybar, true, shared.wallpaper,
+        { output: shared.output, statusBar: shared.statusBar, greeterAtBoot: shared.greeterAtBoot });
       appliedHash = location.hash;
       setView('appearance');
       say('Shared preview loaded.');
