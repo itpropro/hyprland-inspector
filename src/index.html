@@ -8,8 +8,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Hyprland">
-  <title>Hyprland Inspector</title>
+  <meta name="apple-mobile-web-app-title" content="hyprland-inspector">
+  <title>hyprland-inspector</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
@@ -30,21 +30,25 @@
     <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="icon-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
     <symbol id="icon-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+    <symbol id="icon-github" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></symbol>
     <symbol id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.2A10.7 10.7 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-3.1 4.4M14.1 14.1a3 3 0 1 1-4.2-4.2"/><path d="M6.6 6.6A17.8 17.8 0 0 0 2 12s3.5 8 10 8a10.4 10.4 0 0 0 5.4-1.6M3 3l18 18"/></symbol>
     <symbol id="icon-restart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></symbol>
   </svg>
   <header class="appbar">
     <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
-    <h1 class="desktop-label">Hyprland Inspector</h1>
+    <h1 class="desktop-label">hyprland-inspector</h1>
     <button id="doc-button" type="button" class="doc" title="Open Source tab">
       <span id="dirty-doc" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span>
       <span id="source-name" class="mono">Built-in defaults</span>
       <span id="source-modules" class="doc-modules" hidden></span>
     </button>
     <span class="spacer"></span>
-    <button id="import" type="button" class="btn"><svg aria-hidden="true"><use href="#icon-up"/></svg><span class="desktop-label">Open config</span><span class="phone-label">Open</span></button>
-    <button id="share" type="button" class="btn"><svg aria-hidden="true"><use href="#icon-share"/></svg>Share</button>
+    <div class="appbar-actions">
+      <button id="import" type="button" class="btn"><svg aria-hidden="true"><use href="#icon-up"/></svg><span class="desktop-label">Open config</span><span class="phone-label">Open</span></button>
+      <button id="share" type="button" class="btn"><svg aria-hidden="true"><use href="#icon-share"/></svg>Share</button>
+      <a id="github-link" class="btn" href="https://github.com/itpropro/hyprland-inspector" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub repository"><svg aria-hidden="true"><use href="#icon-github"/></svg><span class="desktop-label">GitHub</span></a>
+    </div>
     <input id="file" type="file" accept=".conf,.lua,.json,.toml" multiple hidden>
   </header>
 
@@ -245,19 +249,14 @@
 
     <aside id="inspector" class="inspector" aria-label="Configuration">
       <div id="inspector-tabs" class="tabs" role="tablist" aria-label="Inspector">
-        <button id="appearance-tab" type="button" role="tab" aria-selected="true" aria-controls="appearance-panel">Settings</button>
-        <button id="source-tab" type="button" role="tab" aria-selected="false" aria-controls="source-panel" tabindex="-1">Source<span id="source-dot" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span></button>
+        <button id="source-tab" type="button" role="tab" aria-selected="true" aria-controls="source-panel">Source<span id="source-dot" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span></button>
+        <button id="appearance-tab" type="button" role="tab" aria-selected="false" aria-controls="appearance-panel" tabindex="-1">Settings</button>
         <button id="binds-tab" type="button" role="tab" aria-selected="false" aria-controls="binds-panel" tabindex="-1">Binds</button>
         <button id="session-tab" type="button" role="tab" aria-selected="false" aria-controls="session-panel" tabindex="-1">Session</button>
         <button id="greeter-tab" type="button" role="tab" aria-selected="false" aria-controls="greeter-panel" tabindex="-1">Greeter<span id="greeter-dot" class="dot" title="Unapplied edits" aria-label="Unapplied edits" hidden></span></button>
       </div>
 
-      <section id="appearance-panel" class="tab-panel" role="tabpanel" aria-labelledby="appearance-tab">
-        <div id="controls" class="pane"></div>
-        <div class="footer"><span class="hint">Changes apply live</span><span class="spacer"></span><button id="reset" type="button" class="btn" disabled>Revert</button></div>
-      </section>
-
-      <section id="source-panel" class="tab-panel" role="tabpanel" aria-labelledby="source-tab" hidden>
+      <section id="source-panel" class="tab-panel" role="tabpanel" aria-labelledby="source-tab">
         <div class="pane">
           <form id="remote-import" class="remote-import">
             <label class="sr-only" for="remote-url">GitHub repository, Gist, or URL</label>
@@ -295,6 +294,11 @@
           <pre id="source-status" class="diag" role="status"></pre>
         </div>
         <div class="footer"><span id="source-dirty" class="hint" hidden>Unapplied edits</span><span class="spacer"></span><button id="revert-source" type="button" class="btn ghost" disabled>Revert</button><button id="apply-source" type="button" class="btn primary" disabled>Apply to preview</button></div>
+      </section>
+
+      <section id="appearance-panel" class="tab-panel" role="tabpanel" aria-labelledby="appearance-tab" hidden>
+        <div id="controls" class="pane"></div>
+        <div class="footer"><span class="hint">Changes apply live</span><span class="spacer"></span><button id="reset" type="button" class="btn" disabled>Revert</button></div>
       </section>
 
       <section id="binds-panel" class="tab-panel" role="tabpanel" aria-labelledby="binds-tab" hidden>
@@ -402,7 +406,7 @@
         <button type="submit" value="close" class="icon-btn ghost" aria-label="Close share dialog">×</button>
       </div>
     </form>
-    <p id="share-summary">The link opens this preview in Hyprland Inspector.</p>
+    <p id="share-summary">The link opens this preview in hyprland-inspector.</p>
     <label id="include-label"><input id="include-source" type="checkbox"> Include config source</label>
     <p id="share-note"></p>
     <label class="sr-only" for="share-link">Preview link</label>

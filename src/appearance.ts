@@ -1,8 +1,7 @@
-import type { WorkspaceLayout } from './workspaces';
+import type { MasterOrientation, ScrollingDirection, WorkspaceLayout } from './workspaces';
 
-export type MasterOrientation = 'left' | 'right' | 'top' | 'bottom' | 'center';
+export type { MasterOrientation, ScrollingDirection };
 export type MasterNewStatus = 'slave' | 'master' | 'inherit';
-export type ScrollingDirection = 'right' | 'left' | 'down' | 'up';
 
 export interface Appearance {
   layout: WorkspaceLayout;

@@ -18,7 +18,7 @@ import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, 
 import { waybarAsset, waybarDefaults } from './status-bars';
 import { readStorage, readStorageJson, removeStorage, writeStorage } from './storage';
 import { compileWaybar, maxWaybarBytes, maxWaybarFiles, maxWaybarFontBytes, readWaybarSource, waybarFileKind, type WaybarPreview, type WaybarSource } from './waybar-config';
-import { isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRulesLua, type Workspace, type WorkspaceLayout, type WorkspaceRule } from './workspaces';
+import { isMasterOrientation, isScrollingDirection, isWorkspaceLayout, readWorkspaceRules, workspaceLayouts, workspaceRulesLua, type Workspace, type WorkspaceLayout, type WorkspaceLayoutOpts, type WorkspaceRule } from './workspaces';
 
 const coiReloading = ensureCrossOriginIsolation();
 if (window.crossOriginIsolated) prewarmRuntime();
@@ -132,10 +132,10 @@ const smallScreen = matchMedia('(max-width: 920px), (orientation: landscape) and
 const touchPrimary = matchMedia('(pointer: coarse)');
 const hoverCapable = matchMedia('(hover: hover)');
 
-type Tab = 'appearance' | 'source' | 'binds' | 'session' | 'greeter';
+type Tab = 'source' | 'appearance' | 'binds' | 'session' | 'greeter';
 type Scene = 'desktop' | 'lock' | 'greeter';
-const tabNames: Tab[] = ['appearance', 'source', 'binds', 'session', 'greeter'];
-let tab: Tab = 'appearance';
+const tabNames: Tab[] = ['source', 'appearance', 'binds', 'session', 'greeter'];
+let tab: Tab = 'source';
 let resetControlsScroll = false;
 let fullscreen = false;
 let focusBindsOnExit = false;
@@ -336,8 +336,9 @@ toggleStageControls.addEventListener('focus', wakeFullscreenControls);
 docButton.addEventListener('click', () => setView('source'));
 
 const inputs = new Map<AppearanceKey, { input: HTMLInputElement | HTMLSelectElement; output?: HTMLOutputElement }>();
-const strategyGroups = new Map<WorkspaceLayout, HTMLElement>();
-let layoutWorkspaceNote: HTMLParagraphElement | undefined;
+const layoutSections = new Map<WorkspaceLayout, { details: HTMLDetailsElement; meta: HTMLSpanElement }>();
+let settingsWorkspaceLayout: HTMLSelectElement | undefined;
+let settingsWorkspaceLabel: HTMLSpanElement | undefined;
 
 function setView(view: Tab) {
   const changed = tab !== view;
@@ -394,6 +395,37 @@ element('inspector-tabs').addEventListener('keydown', event => {
   navigateButtons(event, tabs, button => button.click());
 });
 
+function workspaceRuleFor(selector: string) {
+  return workspaceRules.find(item => item.selector === selector);
+}
+
+function workspaceTitle(item: Workspace) {
+  return item.name === item.selector ? `Workspace ${item.selector}` : item.name;
+}
+
+function applyWorkspaceRule(rule: WorkspaceRule) {
+  return runNativeAction(async () => {
+    try {
+      const rules = readWorkspaceRules([...workspaceRules.filter(item => item.selector !== rule.selector), rule]);
+      if (!rules) throw new Error('The preview can save up to 128 workspace layout rules.');
+      await native?.setWorkspaceRule(rule);
+      clearRemoteLink();
+      showWorkspaceConfig(rules);
+    } finally {
+      syncTilingStrategy();
+    }
+  });
+}
+
+function changeActiveWorkspaceLayout(layout: WorkspaceLayout) {
+  const row = activeWorkspace;
+  if (!row || !native) return;
+  const existing = workspaceRuleFor(row.selector);
+  const layoutOpts = existing?.layout === layout ? existing.layoutOpts : undefined;
+  const rule: WorkspaceRule = layoutOpts ? { selector: row.selector, layout, layoutOpts } : { selector: row.selector, layout };
+  void applyWorkspaceRule(rule);
+}
+
 function buildControl(key: AppearanceKey) {
   const option = options[key];
   const label = document.createElement('label');
@@ -408,6 +440,18 @@ function buildControl(key: AppearanceKey) {
     select.id = `option-${key}`;
     for (const choice of option.choices) select.add(new Option(choice.label, String(choice.value)));
     select.addEventListener('change', () => {
+      if (key === 'masterOrientation' && activeWorkspace && native && isMasterOrientation(select.value)) {
+        const existing = workspaceRuleFor(activeWorkspace.selector);
+        const layoutOpts: WorkspaceLayoutOpts = { ...existing?.layoutOpts, orientation: select.value };
+        void applyWorkspaceRule({ selector: activeWorkspace.selector, layout: 'master', layoutOpts });
+        return;
+      }
+      if (key === 'scrollingDirection' && activeWorkspace && native && isScrollingDirection(select.value)) {
+        const existing = workspaceRuleFor(activeWorkspace.selector);
+        const layoutOpts: WorkspaceLayoutOpts = { ...existing?.layoutOpts, direction: select.value };
+        void applyWorkspaceRule({ selector: activeWorkspace.selector, layout: 'scrolling', layoutOpts });
+        return;
+      }
       clearRemoteLink();
       setOption(appearance, key, select.value);
       update();
@@ -449,11 +493,27 @@ function buildControl(key: AppearanceKey) {
   return label;
 }
 
-const layoutStrategyFields: Record<WorkspaceLayout, AppearanceKey[]> = {
-  dwindle: ['dwindleSplitRatio', 'dwindleForceSplit', 'dwindlePreserveSplit', 'dwindleSmartSplit', 'dwindleSplitWidthMultiplier'],
-  master: ['masterMfact', 'masterOrientation', 'masterNewStatus', 'masterNewOnTop'],
-  scrolling: ['scrollingColumnWidth', 'scrollingDirection', 'scrollingFocusFitMethod', 'scrollingFullscreenOnOneColumn', 'scrollingWrapFocus'],
-  monocle: [],
+const layoutStrategyMeta: Record<WorkspaceLayout, { title: string; fields: AppearanceKey[]; note: string }> = {
+  dwindle: {
+    title: 'Dwindle layout',
+    fields: ['dwindleSplitRatio', 'dwindleForceSplit', 'dwindlePreserveSplit', 'dwindleSmartSplit', 'dwindleSplitWidthMultiplier'],
+    note: 'Hyprland 0.57.2 applies Dwindle options across all Dwindle workspaces.',
+  },
+  master: {
+    title: 'Master layout',
+    fields: ['masterOrientation', 'masterMfact', 'masterNewStatus', 'masterNewOnTop'],
+    note: 'Orientation is saved per workspace in hl.workspace_rule. Other Master options apply to all Master workspaces in Hyprland 0.57.2.',
+  },
+  scrolling: {
+    title: 'Scrolling layout',
+    fields: ['scrollingDirection', 'scrollingColumnWidth', 'scrollingFocusFitMethod', 'scrollingFullscreenOnOneColumn', 'scrollingWrapFocus'],
+    note: 'Scroll direction is saved per workspace in hl.workspace_rule. Other Scrolling options apply to all Scrolling workspaces in Hyprland 0.57.2.',
+  },
+  monocle: {
+    title: 'Monocle layout',
+    fields: [],
+    note: 'Monocle fills the workspace with one window at a time and has no extra layout options in Hyprland 0.57.2. Open multiple terminals and cycle with layoutmsg cyclenext or cycleprev.',
+  },
 };
 
 function activeTilingLayout(): WorkspaceLayout {
@@ -463,53 +523,103 @@ function activeTilingLayout(): WorkspaceLayout {
 
 function syncTilingStrategy() {
   const active = activeTilingLayout();
-  for (const [layout, group] of strategyGroups) group.hidden = layout !== active;
-  if (layoutWorkspaceNote) {
-    const overridden = Boolean(activeWorkspace && isWorkspaceLayout(activeWorkspace.layout) && activeWorkspace.layout !== appearance.layout);
-    layoutWorkspaceNote.hidden = !overridden;
-    if (overridden && activeWorkspace) {
-      const wsLabel = activeWorkspace.name === activeWorkspace.selector ? `Workspace ${activeWorkspace.selector}` : activeWorkspace.name;
-      layoutWorkspaceNote.textContent = `${wsLabel} overrides layout with ${workspaceLayouts[active]}.`;
-    }
+  const wsName = activeWorkspace ? workspaceTitle(activeWorkspace) : 'Default';
+  const desktopReady = Boolean(native) && !sessionStarting && !locked && scene === 'desktop';
+  const busy = isBusy();
+  const activeRule = activeWorkspace ? workspaceRuleFor(activeWorkspace.selector) : undefined;
+  const activeLayoutValue = activeWorkspace?.layout && isWorkspaceLayout(activeWorkspace.layout) ? activeWorkspace.layout : '';
+  const workspaceEditable = Boolean(activeWorkspace) && desktopReady && !busy;
+  workspaceLayout.value = activeLayoutValue;
+  workspaceLayout.disabled = !workspaceEditable;
+  if (settingsWorkspaceLayout && settingsWorkspaceLabel) {
+    settingsWorkspaceLabel.textContent = activeWorkspace ? `${wsName} layout` : 'Workspace layout';
+    settingsWorkspaceLayout.value = activeLayoutValue;
+    settingsWorkspaceLayout.disabled = !workspaceEditable;
+  }
+  const masterOrient = inputs.get('masterOrientation');
+  if (masterOrient) {
+    masterOrient.input.value = activeWorkspace ? (activeRule?.layoutOpts?.orientation ?? appearance.masterOrientation) : appearance.masterOrientation;
+    masterOrient.input.disabled = Boolean(activeWorkspace && !workspaceEditable);
+    masterOrient.input.parentElement?.setAttribute('title', activeWorkspace ? `workspace_rule(${activeWorkspace.selector}).layout_opts.orientation` : options.masterOrientation.path);
+  }
+  const scrollDir = inputs.get('scrollingDirection');
+  if (scrollDir) {
+    scrollDir.input.value = activeWorkspace ? (activeRule?.layoutOpts?.direction ?? appearance.scrollingDirection) : appearance.scrollingDirection;
+    scrollDir.input.disabled = Boolean(activeWorkspace && !workspaceEditable);
+    scrollDir.input.parentElement?.setAttribute('title', activeWorkspace ? `workspace_rule(${activeWorkspace.selector}).layout_opts.direction` : options.scrollingDirection.path);
+  }
+  for (const [layout, section] of layoutSections) {
+    section.details.hidden = layout !== active;
+    section.meta.textContent = wsName;
   }
 }
 
-for (const [title, members] of [
-  ['Tiling', ['layout', 'innerGap', 'outerGap']],
-  ['Window frame', ['rounding', 'roundingPower', 'borderSize', 'activeBorder', 'inactiveBorder']],
-  ['Transparency and blur', ['activeOpacity', 'inactiveOpacity', 'dimInactive', 'dimStrength', 'blur', 'blurSize', 'blurPasses', 'blurVibrancy']],
-  ['Shadows', ['shadow', 'shadowRange', 'shadowRenderPower', 'shadowSharp', 'shadowColor']],
-  ['Behavior and motion', ['animations', 'animateManualResizes', 'resizeOnBorder', 'snapFloating', 'followMouse']],
-] satisfies [string, AppearanceKey[]][]) {
-  const section = document.createElement('section');
-  section.className = 'control-section';
-  const heading = document.createElement('h3');
-  heading.textContent = title;
-  section.append(heading);
-  for (const key of members) section.append(buildControl(key));
-  if (title === 'Tiling') {
-    layoutWorkspaceNote = document.createElement('p');
-    layoutWorkspaceNote.className = 'note';
-    layoutWorkspaceNote.hidden = true;
-    section.append(layoutWorkspaceNote);
-    for (const layout of Object.keys(layoutStrategyFields) as WorkspaceLayout[]) {
-      const group = document.createElement('div');
-      group.className = 'strategy-group';
-      group.dataset.layoutGroup = layout;
-      const fields = layoutStrategyFields[layout];
-      if (fields.length) {
-        for (const key of fields) group.append(buildControl(key));
-      } else {
-        const note = document.createElement('p');
-        note.className = 'note';
-        note.textContent = 'Monocle fills the workspace with one window at a time. Open multiple terminals and cycle with layoutmsg cyclenext or cycleprev.';
-        group.append(note);
-      }
-      strategyGroups.set(layout, group);
-      section.append(group);
+function buildSection(title: string, open: boolean, metaText?: string) {
+  const details = document.createElement('details');
+  details.className = 'control-section';
+  details.open = open;
+  const summary = document.createElement('summary');
+  const label = document.createElement('span');
+  label.textContent = title;
+  summary.append(label);
+  let meta: HTMLSpanElement | undefined;
+  if (metaText !== undefined) {
+    meta = document.createElement('span');
+    meta.className = 'control-section-meta';
+    meta.textContent = metaText;
+    summary.append(meta);
+  }
+  const body = document.createElement('div');
+  body.className = 'control-section-body';
+  details.append(summary, body);
+  return { details, body, meta };
+}
+
+for (const [title, members, open] of [
+  ['Tiling', ['layout', 'innerGap', 'outerGap'], true],
+  ['Window frame', ['rounding', 'roundingPower', 'borderSize', 'activeBorder', 'inactiveBorder'], false],
+  ['Transparency and blur', ['activeOpacity', 'inactiveOpacity', 'dimInactive', 'dimStrength', 'blur', 'blurSize', 'blurPasses', 'blurVibrancy'], false],
+  ['Shadows', ['shadow', 'shadowRange', 'shadowRenderPower', 'shadowSharp', 'shadowColor'], false],
+  ['Behavior and motion', ['animations', 'animateManualResizes', 'resizeOnBorder', 'snapFloating', 'followMouse'], false],
+] satisfies [string, AppearanceKey[], boolean][]) {
+  const { details, body } = buildSection(title, open);
+  for (const key of members) {
+    body.append(buildControl(key));
+    if (title === 'Tiling' && key === 'layout') {
+      const wsControl = document.createElement('label');
+      wsControl.className = 'control';
+      wsControl.title = 'hl.workspace_rule({ workspace = ..., layout = ... })';
+      const wsLabel = document.createElement('span');
+      wsLabel.textContent = 'Workspace layout';
+      const wsSelect = document.createElement('select');
+      wsSelect.id = 'settings-workspace-layout';
+      wsSelect.add(new Option('Default layout', ''));
+      wsSelect.options[0]!.disabled = true;
+      for (const [value, text] of Object.entries(workspaceLayouts)) wsSelect.add(new Option(text, value));
+      wsSelect.addEventListener('change', () => {
+        if (isWorkspaceLayout(wsSelect.value)) changeActiveWorkspaceLayout(wsSelect.value);
+      });
+      settingsWorkspaceLabel = wsLabel;
+      settingsWorkspaceLayout = wsSelect;
+      wsControl.append(wsLabel, wsSelect);
+      body.append(wsControl);
     }
   }
-  controls.append(section);
+  controls.append(details);
+  if (title === 'Tiling') {
+    for (const layout of Object.keys(layoutStrategyMeta) as WorkspaceLayout[]) {
+      const spec = layoutStrategyMeta[layout];
+      const section = buildSection(spec.title, true, 'Default');
+      section.details.dataset.layoutGroup = layout;
+      for (const key of spec.fields) section.body.append(buildControl(key));
+      const note = document.createElement('p');
+      note.className = 'note';
+      note.textContent = spec.note;
+      section.body.append(note);
+      layoutSections.set(layout, { details: section.details, meta: section.meta! });
+      controls.append(section.details);
+    }
+  }
 }
 
 function isAppearanceBaseline() {
@@ -1304,7 +1414,7 @@ function updateNativeActions() {
   workspaceButton.disabled = busy || !desktopReady;
   newWorkspace.disabled = busy || !desktopReady;
   workspaceList.setAttribute('aria-disabled', String(busy));
-  workspaceLayout.disabled = busy || !activeWorkspace || !desktopReady;
+  syncTilingStrategy();
   updateDrafts();
 }
 
@@ -1900,21 +2010,7 @@ workspaceLayout.add(new Option('Choose a layout', ''));
 workspaceLayout.options[0]!.disabled = true;
 for (const [value, label] of Object.entries(workspaceLayouts)) workspaceLayout.add(new Option(label, value));
 workspaceLayout.addEventListener('change', () => {
-  const row = activeWorkspace;
-  const layout = workspaceLayout.value;
-  if (!row || !isWorkspaceLayout(layout) || !native) return;
-  const rule = { selector: row.selector, layout };
-  void runNativeAction(async () => {
-    try {
-      const rules = readWorkspaceRules([...workspaceRules.filter(item => item.selector !== rule.selector), rule]);
-      if (!rules) throw new Error('The preview can save up to 128 workspace layout rules.');
-      await native?.setWorkspaceRule(rule);
-      clearRemoteLink();
-      showWorkspaceConfig(rules);
-    } finally {
-      workspaceLayout.value = isWorkspaceLayout(activeWorkspace?.layout) ? activeWorkspace.layout : '';
-    }
-  });
+  if (isWorkspaceLayout(workspaceLayout.value)) changeActiveWorkspaceLayout(workspaceLayout.value);
 });
 newWorkspace.addEventListener('click', () => {
   const used = new Set(workspaces.map(item => item.selector));
@@ -2105,7 +2201,7 @@ element('share').addEventListener('click', () => {
   includeSource.checked = !remote && hasCustomConfig();
   shareSummary.textContent = remote
     ? 'Links directly to the remote config. Anyone opening it fetches the current files.'
-    : 'The link opens this preview in Hyprland Inspector.';
+    : 'The link opens this preview in hyprland-inspector.';
   shareStatus.textContent = '';
   dialog.showModal();
   void updateShare();
