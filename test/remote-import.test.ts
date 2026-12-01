@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { defaults } from '../src/appearance';
-import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput } from '../src/remote-import';
+import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, withRemoteHashOutput } from '../src/remote-import';
 import { fromHash, makeLink, makeRemoteLink, readSnapshot } from '../src/share';
 import { waybarDefaults } from '../src/status-bars';
 import { compileWaybar } from '../src/waybar-config';
@@ -195,4 +195,20 @@ test('round-trips compact deflate-raw preview links and canonical remote links',
   expect(() => readSnapshot(JSON.stringify({ version: 1, appearance: defaults, greeterAtBoot: 'yes' }))).toThrow('invalid greeter');
 
   expect(makeRemoteLink('https://example.org/inspector/#old', '#gh=alice/dots')).toBe('https://example.org/inspector/#gh=alice/dots');
+
+  expect(parseRemoteHash('#gist=0123456789abcdef0123456789abcdef&output=1920x1080')).toEqual({
+    kind: 'gist',
+    id: '0123456789abcdef0123456789abcdef',
+    output: { width: 1920, height: 1080, scale: 1 },
+  });
+  expect(parseRemoteHash('#gh=alice/dots&output=2560x1440@1.25')).toEqual({
+    kind: 'gh',
+    owner: 'alice',
+    repo: 'dots',
+    output: { width: 2560, height: 1440, scale: 1.25 },
+  });
+  expect(withRemoteHashOutput('#gist=0123456789abcdef0123456789abcdef&output=1280x800', { width: 1920, height: 1080, scale: 1 }))
+    .toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080');
+  expect(formatRemoteHash({ kind: 'gist', id: '0123456789abcdef0123456789abcdef', output: { width: 1920, height: 1080, scale: 1 } }))
+    .toBe('#gist=0123456789abcdef0123456789abcdef&output=1920x1080');
 });

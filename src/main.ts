@@ -13,7 +13,7 @@ import type { HardwareAction, HardwareBindings } from './hardware';
 import { canStartNative, checkGreeter, monitorLua, openNative, prewarmGuest, prewarmRuntime, prewarmWaybar, type BootStep } from './native';
 import { initialHardware, mobileNativeOutput, outputBounds, outputScales, readNativeOutput, type HardwareControl, type HardwareState, type NativeOutput } from './native-settings';
 import type { PreviewBind, PreviewLocation, PreviewMessage, PreviewReport } from './preview-events';
-import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, type RemoteRef } from './remote-import';
+import { formatRemoteHash, importRemote, parseRemoteHash, parseRemoteInput, stripRemoteHashParams, withRemoteHashOutput, type RemoteRef } from './remote-import';
 import { downloadSnapshot, fromHash, makeLink, makeRemoteLink, maxPreviewBytes, readSnapshot, type Snapshot, type StatusBarChoice } from './share';
 import { waybarAsset, waybarDefaults } from './status-bars';
 import { readStorage, readStorageJson, removeStorage, writeStorage } from './storage';
@@ -257,7 +257,7 @@ function syncRemoteButton() {
     return;
   }
   const parsed = parseRemoteInput(remoteUrl.value);
-  const sameRemote = Boolean(remoteShareHash && parsed && formatRemoteHash(parsed) === remoteShareHash);
+  const sameRemote = Boolean(remoteShareHash && parsed && stripRemoteHashParams(formatRemoteHash(parsed)) === stripRemoteHashParams(remoteShareHash));
   loadRemoteButton.textContent = sameRemote ? 'Reload' : 'Load';
 }
 
@@ -1609,14 +1609,15 @@ async function loadRemote(ref: RemoteRef, updateUrl: boolean) {
     const result = await importRemote(ref);
     setStageBusy('');
     await load(result.appearance, result.name, result.source, result.workspaceRules ?? [], result.greeter, result.waybar, Boolean(result.isSnapshot), result.wallpaper,
-      result.isSnapshot ? { output: result.output, statusBar: result.statusBar, greeterAtBoot: result.greeterAtBoot } : undefined);
+      result.isSnapshot || result.output ? { output: result.output, statusBar: result.statusBar, greeterAtBoot: result.greeterAtBoot } : undefined);
     if (!result.source && result.waybar) showSourceFiles('@waybar:' + result.waybar.entry);
     remoteShareHash = result.shareHash;
     if (updateUrl) history.replaceState(null, '', result.shareHash);
     appliedHash = location.hash;
-    remoteUrl.value = result.shareHash.startsWith('#gh=') ? result.shareHash.slice(4)
-      : result.shareHash.startsWith('#gist=') ? result.shareHash.slice(6)
-      : result.shareHash.startsWith('#url=') ? decodeURIComponent(result.shareHash.slice(5)) : '';
+    const baseHash = stripRemoteHashParams(result.shareHash);
+    remoteUrl.value = baseHash.startsWith('#gh=') ? baseHash.slice(4)
+      : baseHash.startsWith('#gist=') ? baseHash.slice(6)
+      : baseHash.startsWith('#url=') ? decodeURIComponent(baseHash.slice(5)) : '';
     if (result.warnings.length) {
       const merged = [hyprlandStatus, ...result.warnings].filter(Boolean).join('\n');
       setHyprlandStatus(merged);
@@ -2480,7 +2481,11 @@ async function applyDisplay(output: NativeOutput | undefined) {
     await desktop.resize(output);
     previewOutput = output;
     writeStorage(outputStorageKey, JSON.stringify(output));
-    clearRemoteLink();
+    if (remoteShareHash) {
+      remoteShareHash = withRemoteHashOutput(remoteShareHash, output);
+      history.replaceState(null, '', remoteShareHash);
+      appliedHash = location.hash;
+    }
     showOutput(output);
     syncSourceText();
     displayPopover.hidePopover();
@@ -2601,7 +2606,7 @@ async function updateShare() {
   copy.disabled = true;
   try {
     if (remoteShareHash) {
-      const url = makeRemoteLink(location.href, remoteShareHash);
+      const url = makeRemoteLink(location.href, withRemoteHashOutput(remoteShareHash, previewOutput));
       if (revision !== shareRevision) return;
       shareLink.value = url;
       copy.disabled = !url;

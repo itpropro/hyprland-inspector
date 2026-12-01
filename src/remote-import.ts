@@ -1,7 +1,7 @@
 import { defaults, record, sample, utf8Length, type Appearance } from './appearance';
 import { configBytes, inspectSource, isConfigFilename, maxConfigBytes, readPreviewSource, type ConfigFormat, type ConfigSource } from './config';
 import { readGreeterSource, type GreeterSource } from './greeter-config';
-import type { NativeOutput } from './native-settings';
+import { readNativeOutput, type NativeOutput } from './native-settings';
 import { maxPreviewBytes, readSnapshot, type StatusBarChoice } from './share';
 import { waybarDefaults } from './status-bars';
 import { compileWaybar, maxWaybarBytes, maxWaybarFiles, readWaybarSource, waybarFileKind, waybarReferences, type WaybarSource } from './waybar-config';
@@ -9,9 +9,9 @@ import type { SavedWallpaper } from './wallpaper';
 import type { WorkspaceRule } from './workspaces';
 
 export type RemoteRef =
-  | { kind: 'gh'; owner: string; repo: string; ref?: string; path?: string }
-  | { kind: 'gist'; id: string }
-  | { kind: 'url'; url: string };
+  | { kind: 'gh'; owner: string; repo: string; ref?: string; path?: string; output?: NativeOutput }
+  | { kind: 'gist'; id: string; output?: NativeOutput }
+  | { kind: 'url'; url: string; output?: NativeOutput };
 
 export interface RemoteImportResult {
   name: string;
@@ -53,27 +53,56 @@ function validGhRef(value: string | undefined): value is string {
   return typeof value === 'string' && ghRefPattern.test(value) && !value.includes('..') && !value.startsWith('/') && !value.endsWith('/');
 }
 
+export function formatOutputParam(output: NativeOutput): string {
+  return output.scale === 1 ? `${output.width}x${output.height}` : `${output.width}x${output.height}@${output.scale}`;
+}
+
+export function parseOutputParam(value: string | undefined): NativeOutput | undefined {
+  if (!value) return;
+  const match = /^(\d{3,4})x(\d{3,4})(?:@(\d+(?:\.\d+)?))?$/i.exec(value.trim());
+  if (!match) return;
+  return readNativeOutput({
+    width: Number(match[1]),
+    height: Number(match[2]),
+    scale: match[3] ? Number(match[3]) : 1,
+  });
+}
+
+export function stripRemoteHashParams(shareHash: string): string {
+  const amp = shareHash.indexOf('&');
+  return amp < 0 ? shareHash : shareHash.slice(0, amp);
+}
+
+export function withRemoteHashOutput(shareHash: string, output: NativeOutput): string {
+  return `${stripRemoteHashParams(shareHash)}&output=${formatOutputParam(output)}`;
+}
+
 export function formatRemoteHash(ref: RemoteRef): string {
-  if (ref.kind === 'gist') return '#gist=' + ref.id;
-  if (ref.kind === 'url') return '#url=' + encodeURIComponent(ref.url);
+  const suffix = ref.output ? `&output=${formatOutputParam(ref.output)}` : '';
+  if (ref.kind === 'gist') return '#gist=' + ref.id + suffix;
+  if (ref.kind === 'url') return '#url=' + encodeURIComponent(ref.url) + suffix;
   const base = `${ref.owner}/${ref.repo}` + (ref.ref ? `@${ref.ref}` : '');
-  return '#gh=' + (ref.path ? `${base}/${ref.path}` : base);
+  return '#gh=' + (ref.path ? `${base}/${ref.path}` : base) + suffix;
 }
 
 export function parseRemoteHash(hash: string): RemoteRef | undefined {
-  if (hash.startsWith('#gh=')) return parseGhSpec(decodeURIComponent(hash.slice(4)));
-  if (hash.startsWith('#gist=')) {
-    const id = hash.slice(6).trim();
-    return gistIdPattern.test(id) ? { kind: 'gist', id } : undefined;
-  }
-  if (hash.startsWith('#url=')) {
+  const amp = hash.indexOf('&');
+  const base = amp < 0 ? hash : hash.slice(0, amp);
+  const output = amp < 0 ? undefined : parseOutputParam(new URLSearchParams(hash.slice(amp + 1)).get('output') ?? undefined);
+  let parsed: RemoteRef | undefined;
+  if (base.startsWith('#gh=')) parsed = parseGhSpec(decodeURIComponent(base.slice(4)));
+  else if (base.startsWith('#gist=')) {
+    const id = base.slice(6).trim();
+    parsed = gistIdPattern.test(id) ? { kind: 'gist', id } : undefined;
+  } else if (base.startsWith('#url=')) {
     try {
-      const url = new URL(decodeURIComponent(hash.slice(5).trim()));
-      return url.protocol === 'https:' ? { kind: 'url', url: url.href } : undefined;
+      const url = new URL(decodeURIComponent(base.slice(5).trim()));
+      parsed = url.protocol === 'https:' ? { kind: 'url', url: url.href } : undefined;
     } catch {
-      return undefined;
+      parsed = undefined;
     }
   }
+  return parsed && output ? { ...parsed, output } : parsed;
 }
 
 function parseGhSpec(spec: string): RemoteRef | undefined {
@@ -816,9 +845,10 @@ export async function importRemote(
   fetchFn: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<RemoteImportResult> {
-  if (ref.kind === 'gh') return importGitHubRepo(ref, fetchFn, signal);
-  if (ref.kind === 'gist') return importGitHubGist(ref, fetchFn, signal);
-  return importRemoteUrl(ref, fetchFn, signal);
+  const result = ref.kind === 'gh' ? await importGitHubRepo(ref, fetchFn, signal)
+    : ref.kind === 'gist' ? await importGitHubGist(ref, fetchFn, signal)
+    : await importRemoteUrl(ref, fetchFn, signal);
+  return ref.output ? { ...result, output: ref.output } : result;
 }
 
 export function isDefaultAppearance(appearance: Appearance) {
